@@ -1,0 +1,19 @@
+# huruverb - tight vocal reverb
+style = modern
+space = 0.35
+decay_rate = 0.9
+predelay = 18
+character = 0.2
+thickness = 0.55
+distance = 0.25
+brightness = 0.5
+width = 0.8
+ducking = 3
+gate = 0 80
+freeze = 0
+mix = 0.22
+input = 0
+output = 0
+post_band = low_cut 180 0 0.707
+post_band = high_cut 9000 0 0.707
+post_band = bell 3000 1.5 1.3

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# C-side verification for huruverb.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+make -j"$(nproc)" >/dev/null
+echo "== harness (T60, brightness, decay EQ, post EQ, predelay, width, freeze, duck/gate, stability)"
+./tools/verb_harness
+
+echo "== presets parse and print-config"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+for p in presets/*.verb; do
+    ./huruverb --print-config --config "$p" >/dev/null
+    echo "ok  $p"
+done
+
+echo "== CLI overrides and band add print-config"
+./huruverb --print-config --preset hall --space 0.7 --decay 1.5 --style plate \
+    --decay-band "bell 2200 4.5 1.8" --post-band "high_cut 9000 0 0.7" > "$tmp/ov.txt"
+grep -q 'style = plate' "$tmp/ov.txt" && grep -q 'space = 0.7000' "$tmp/ov.txt" \
+    && grep -q 'decay_band = bell 2200.0 4.50 1.80' "$tmp/ov.txt" \
+    && grep -q 'post_band = high_cut 9000.0' "$tmp/ov.txt" \
+    || { echo "FAIL: overrides missing"; cat "$tmp/ov.txt"; exit 1; }
+echo "ok  overrides and bands appear in print-config"
+
+echo "== CLI raw: reverb tail after a short tone burst"
+python3 - "$tmp" <<'PY'
+import math, sys, array
+tmp = sys.argv[1]
+fs, n = 48000, 48000*2
+st = array.array('f', [0.0]*(2*n))
+x = [0.0]*n
+for i in range(4800):
+    x[i] = 0.3*math.sin(2*math.pi*1000*i/fs)
+st[0::2] = array.array('f', x); st[1::2] = array.array('f', x)
+open(tmp+'/in.raw','wb').write(st.tobytes())
+PY
+./huruverb --raw --rate 48000 --preset hall --mix 1 --in 0 --out 0 < "$tmp/in.raw" > "$tmp/out.raw"
+python3 - "$tmp" <<'PY'
+import sys, array, math
+tmp = sys.argv[1]
+a = array.array('f'); a.frombytes(open(tmp+'/out.raw','rb').read())
+L = a[0::2]
+def rms(seg):
+    s = sum(v*v for v in seg) / max(1, len(seg))
+    return 10*math.log10(s + 1e-30)
+early = rms(L[4800:9600]); mid = rms(L[24000:28800]); late = rms(L[72000:76800])
+print(f"ok  tail dB: 0.1-0.2s {early:.1f}, 0.5-0.6s {mid:.1f}, 1.5-1.6s {late:.1f}")
+assert early > mid > late, (early, mid, late)
+assert late > -100, late
+PY
+
+echo "== ffmpeg round-trip: wav in -> wav out"
+ffmpeg -v error -y -f f32le -ar 48000 -ac 2 -i "$tmp/in.raw" "$tmp/in.wav"
+./huruverb --preset plate "$tmp/in.wav" "$tmp/out.wav"
+ffprobe -v error -show_entries stream=sample_rate,channels,duration -of default=nw=1 "$tmp/out.wav" | sed 's/^/     /'
+python3 - "$tmp" <<'PY'
+import sys, subprocess, array, math
+tmp = sys.argv[1]
+out = subprocess.run(['ffmpeg','-v','error','-i',tmp+'/out.wav','-f','f32le','-'],capture_output=True).stdout
+a = array.array('f'); a.frombytes(out)
+assert len(a) > 48000
+peak = max(abs(v) for v in a)
+print(f"ok  rendered {len(a)//2} frames, peak {20*math.log10(peak+1e-12):.1f} dB")
+assert 0.01 < peak < 8.0
+PY
+
+echo "all CLI checks passed"
+
+echo "== LADSPA host wrapper (bit-identical, live edit, bypass, meters)"
+make -j"$(nproc)" huruverb.so tools/hv_host_check >/dev/null
+./tools/hv_host_check ./huruverb.so
+
+echo "== PipeWire config against a private host (port map, controls)"
+bash bin/chain-check
+
+echo "== huruverb-ctl dry run"
+bash bin/ctl-check

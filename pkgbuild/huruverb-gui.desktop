@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=huruverb
+GenericName=Algorithmic Reverb
+Comment=Algorithmic reverb in the spirit of FabFilter Pro-R 2 (LADSPA + PipeWire)
+Exec=huruverb-gui
+Icon=huruverb-gui
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=huruverb-gui
+Keywords=reverb;space;decay;pipewire;ladspa;audio;

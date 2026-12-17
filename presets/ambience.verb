@@ -1,0 +1,17 @@
+# huruverb - tiny mono ambience
+style = modern
+space = 0.08
+decay_rate = 0.8
+predelay = 8
+character = 0.1
+thickness = 0.5
+distance = 0.2
+brightness = 0.55
+width = 1.0
+ducking = 0
+gate = 0 80
+freeze = 0
+mix = 0.18
+input = 0
+output = 0
+post_band = high_shelf 8000 -1.5 0.707

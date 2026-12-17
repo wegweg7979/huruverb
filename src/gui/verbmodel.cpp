@@ -1,0 +1,522 @@
+#include "verbmodel.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcessEnvironment>
+#include <QStandardPaths>
+#include <QSet>
+
+#include <cmath>
+
+namespace {
+const char *kDecayShapes[] = { "bell", "low_shelf", "high_shelf", "notch" };
+const char *kPostShapes[] = { "bell", "low_shelf", "high_shelf", "low_cut", "high_cut" };
+
+QString resolveSharedPath()
+{
+    char buf[512];
+    if (hv_shared_default_path(buf, sizeof(buf)) != 0) return {};
+    return QString::fromLocal8Bit(buf);
+}
+} // namespace
+
+VerbModel::VerbModel(const QString &ctlPath, QObject *parent)
+    : QObject(parent)
+{
+    hv_preset_default(&m_p);
+    const QByteArray envCtl = qgetenv("HURUVERB_CTL");
+    if (!ctlPath.isEmpty()) m_ctlPath = ctlPath;
+    else if (!envCtl.isEmpty()) m_ctlPath = QString::fromLocal8Bit(envCtl);
+    else m_ctlPath = QStringLiteral("huruverb-ctl");
+
+    const QByteArray stateEnv = qgetenv("XDG_STATE_HOME");
+    m_stateDir = (stateEnv.isEmpty() ? QDir::homePath() + "/.local/state"
+                                     : QString::fromLocal8Bit(stateEnv)) + "/huruverb";
+
+    scanPresets();
+    loadLast();
+
+    m_sharedPath = resolveSharedPath();
+    if (!m_sharedPath.isEmpty()) {
+        m_shared = hv_shared_open(m_sharedPath.toLocal8Bit().constData(), 1);
+        if (m_shared) {
+            hv_shared_write_params(m_shared, &m_p);
+            m_shared->fs = 48000;
+        }
+    }
+
+    m_meterPoll.setInterval(33);
+    connect(&m_meterPoll, &QTimer::timeout, this, &VerbModel::pollMeters);
+    m_meterPoll.start();
+
+    m_chainPoll.setInterval(3000);
+    connect(&m_chainPoll, &QTimer::timeout, this, &VerbModel::refreshChain);
+    m_chainPoll.start();
+    QTimer::singleShot(0, this, &VerbModel::refreshChain);
+}
+
+VerbModel::~VerbModel()
+{
+    if (m_ctlProc) { m_ctlProc->kill(); m_ctlProc->waitForFinished(200); }
+    if (m_shared) hv_shared_close(m_shared);
+}
+
+QString VerbModel::styleName() const { return QString::fromLatin1(hv_style_name(m_p.style)); }
+
+QString VerbModel::roomName() const
+{
+    const int idx = qBound(0, int(std::lround(double(m_p.space) * 11.0)), 11);
+    return QString::fromLatin1(hv_room_name(idx));
+}
+
+QVariantList VerbModel::decayBands() const
+{
+    QVariantList out;
+    for (int i = 0; i < HV_MAX_BANDS; ++i) {
+        const HvDecayBand &b = m_p.decay_eq[i];
+        if (!b.enabled) continue;
+        out.append(QVariantMap{{QStringLiteral("index"), i},
+                               {QStringLiteral("shape"), b.shape},
+                               {QStringLiteral("shapeName"), QString::fromLatin1(kDecayShapes[b.shape])},
+                               {QStringLiteral("freq"), double(b.freq)},
+                               {QStringLiteral("gain"), double(b.gain_db)},
+                               {QStringLiteral("q"), double(b.q)}});
+    }
+    return out;
+}
+
+QVariantList VerbModel::postBands() const
+{
+    QVariantList out;
+    for (int i = 0; i < HV_MAX_BANDS; ++i) {
+        const HvPostBand &b = m_p.post_eq[i];
+        if (!b.enabled) continue;
+        out.append(QVariantMap{{QStringLiteral("index"), i},
+                               {QStringLiteral("shape"), b.shape},
+                               {QStringLiteral("shapeName"), QString::fromLatin1(kPostShapes[b.shape])},
+                               {QStringLiteral("freq"), double(b.freq)},
+                               {QStringLiteral("gain"), double(b.gain_db)},
+                               {QStringLiteral("q"), double(b.q)}});
+    }
+    return out;
+}
+
+double VerbModel::curveFreq(int i) const
+{
+    const double lo = 20.0, hi = 20000.0;
+    if (i < 0) i = 0;
+    if (i >= kCurveN) i = kCurveN - 1;
+    return lo * std::pow(hi / lo, double(i) / double(kCurveN - 1));
+}
+
+QVariantList VerbModel::decayCurve() const
+{
+    QVariantList out;
+    out.reserve(kCurveN);
+    for (int i = 0; i < kCurveN; ++i)
+        out.append(double(hv_decay_curve_db(&m_p, float(curveFreq(i)))));
+    return out;
+}
+
+QVariantList VerbModel::postCurve() const
+{
+    QVariantList out;
+    out.reserve(kCurveN);
+    for (int i = 0; i < kCurveN; ++i)
+        out.append(double(hv_post_curve_db(&m_p, float(curveFreq(i)))));
+    return out;
+}
+
+QVariantList VerbModel::spectrum() const
+{
+    if (!m_demoSpectrum.isEmpty()) return m_demoSpectrum;
+    QVariantList out;
+    if (!m_shared) return out;
+    out.reserve(HV_BINS);
+    for (int b = 0; b < HV_BINS; ++b) out.append(double(m_shared->out_bins_db[b]));
+    return out;
+}
+
+void VerbModel::setRawPreset(const HvPreset &p)
+{
+    m_p = p;
+    hv_preset_clamp(&m_p);
+    m_demoSpectrum.clear();
+    commit();
+}
+
+void VerbModel::setStatus(const QString &s)
+{
+    if (m_status == s) return;
+    m_status = s;
+    emit statusChanged();
+}
+
+void VerbModel::pushUndo()
+{
+    m_undo.append(m_p);
+    if (m_undo.size() > 128) m_undo.removeFirst();
+    m_redo.clear();
+    emit historyChanged();
+}
+
+void VerbModel::commit()
+{
+    hv_preset_clamp(&m_p);
+    if (m_shared) hv_shared_write_params(m_shared, &m_p);
+    saveLast();
+    if (!m_presetName.isEmpty()) m_presetName.clear();
+    emit changed();
+    emit bandsChanged();
+    emit presetChanged();
+}
+
+void VerbModel::setParam(const QString &key, double value)
+{
+    if (key == QLatin1String("space")) { pushUndo(); m_p.space = float(value); }
+    else if (key == QLatin1String("decayRate") || key == QLatin1String("decay_rate")) { pushUndo(); m_p.decay_rate = float(value); }
+    else if (key == QLatin1String("predelay")) { pushUndo(); m_p.predelay_ms = float(value); }
+    else if (key == QLatin1String("character")) { pushUndo(); m_p.character = float(value); }
+    else if (key == QLatin1String("thickness")) { pushUndo(); m_p.thickness = float(value); }
+    else if (key == QLatin1String("distance")) { pushUndo(); m_p.distance = float(value); }
+    else if (key == QLatin1String("brightness")) { pushUndo(); m_p.brightness = float(value); }
+    else if (key == QLatin1String("width")) { pushUndo(); m_p.width = float(value); }
+    else if (key == QLatin1String("ducking")) { pushUndo(); m_p.ducking_db = float(value); }
+    else if (key == QLatin1String("gateHold")) { pushUndo(); m_p.gate_hold_ms = float(value); }
+    else if (key == QLatin1String("mix")) { pushUndo(); m_p.mix = float(value); }
+    else if (key == QLatin1String("input")) { pushUndo(); m_p.input_db = float(value); }
+    else if (key == QLatin1String("output")) { pushUndo(); m_p.output_db = float(value); }
+    else if (key == QLatin1String("style")) { pushUndo(); m_p.style = int(value); }
+    else if (key == QLatin1String("gateOn")) { pushUndo(); m_p.gate_on = value > 0.5 ? 1 : 0; }
+    else if (key == QLatin1String("freeze")) { pushUndo(); m_p.freeze = value > 0.5 ? 1 : 0; }
+    else return;
+    commit();
+}
+
+void VerbModel::setStyle(int value)
+{
+    pushUndo();
+    m_p.style = qBound(0, value, int(HV_STYLE_COUNT) - 1);
+    commit();
+}
+
+void VerbModel::setGateOn(bool on)
+{
+    pushUndo();
+    m_p.gate_on = on ? 1 : 0;
+    commit();
+}
+
+void VerbModel::setFreeze(bool on)
+{
+    pushUndo();
+    m_p.freeze = on ? 1 : 0;
+    commit();
+}
+
+int VerbModel::addBand(const QString &kind, double freq, double gain)
+{
+    const bool dec = kind != QLatin1String("post");
+    HvDecayBand *db = nullptr;
+    HvPostBand *pb = nullptr;
+    HvPreset tmp = m_p;
+    int slot = -1;
+    for (int i = 0; i < HV_MAX_BANDS; ++i) {
+        if (dec && !tmp.decay_eq[i].enabled) {
+            db = &tmp.decay_eq[i];
+            slot = i;
+            db->enabled = 1;
+            db->shape = HV_DECAY_BELL;
+            db->freq = float(qBound(20.0, freq, 18000.0));
+            db->gain_db = float(qBound(-18.0, gain, 18.0));
+            db->q = 1.2f;
+            break;
+        }
+        if (!dec && !tmp.post_eq[i].enabled) {
+            pb = &tmp.post_eq[i];
+            slot = i;
+            pb->enabled = 1;
+            pb->shape = HV_POST_BELL;
+            pb->freq = float(qBound(20.0, freq, 18000.0));
+            pb->gain_db = float(qBound(-24.0, gain, 24.0));
+            pb->q = 1.2f;
+            break;
+        }
+    }
+    if (slot < 0) { setStatus(QStringLiteral("all 6 bands are in use")); return -1; }
+    (void)db; (void)pb;
+    pushUndo();
+    m_p = tmp;
+    commit();
+    return slot;
+}
+
+void VerbModel::setBand(const QString &kind, int index, const QString &field, double value)
+{
+    if (index < 0 || index >= HV_MAX_BANDS) return;
+    const bool dec = kind != QLatin1String("post");
+    HvPreset tmp = m_p;
+    if (dec) {
+        HvDecayBand &b = tmp.decay_eq[index];
+        if (!b.enabled) return;
+        if (field == QLatin1String("freq")) b.freq = float(value);
+        else if (field == QLatin1String("gain")) b.gain_db = float(value);
+        else if (field == QLatin1String("q")) b.q = float(value);
+        else if (field == QLatin1String("shape")) b.shape = int(value);
+        else return;
+    } else {
+        HvPostBand &b = tmp.post_eq[index];
+        if (!b.enabled) return;
+        if (field == QLatin1String("freq")) b.freq = float(value);
+        else if (field == QLatin1String("gain")) b.gain_db = float(value);
+        else if (field == QLatin1String("q")) b.q = float(value);
+        else if (field == QLatin1String("shape")) b.shape = int(value);
+        else return;
+    }
+    pushUndo();
+    m_p = tmp;
+    commit();
+}
+
+void VerbModel::removeBand(const QString &kind, int index)
+{
+    if (index < 0 || index >= HV_MAX_BANDS) return;
+    const bool dec = kind != QLatin1String("post");
+    pushUndo();
+    if (dec) {
+        for (int i = index; i + 1 < HV_MAX_BANDS; ++i) m_p.decay_eq[i] = m_p.decay_eq[i + 1];
+        m_p.decay_eq[HV_MAX_BANDS - 1].enabled = 0;
+    } else {
+        for (int i = index; i + 1 < HV_MAX_BANDS; ++i) m_p.post_eq[i] = m_p.post_eq[i + 1];
+        m_p.post_eq[HV_MAX_BANDS - 1].enabled = 0;
+    }
+    commit();
+}
+
+void VerbModel::undo()
+{
+    if (m_undo.isEmpty()) return;
+    m_redo.append(m_p);
+    m_p = m_undo.takeLast();
+    hv_preset_clamp(&m_p);
+    if (m_shared) hv_shared_write_params(m_shared, &m_p);
+    saveLast();
+    m_presetName.clear();
+    emit historyChanged();
+    emit changed();
+    emit bandsChanged();
+    emit presetChanged();
+}
+
+void VerbModel::redo()
+{
+    if (m_redo.isEmpty()) return;
+    m_undo.append(m_p);
+    m_p = m_redo.takeLast();
+    hv_preset_clamp(&m_p);
+    if (m_shared) hv_shared_write_params(m_shared, &m_p);
+    saveLast();
+    m_presetName.clear();
+    emit historyChanged();
+    emit changed();
+    emit bandsChanged();
+    emit presetChanged();
+}
+
+void VerbModel::scanPresets()
+{
+    QSet<QString> names;
+    const QString appDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                           + QStringLiteral("/huruverb/presets");
+    const QStringList dirs = { QStringLiteral("presets"), appDir };
+    for (const QString &d : dirs) {
+        const QDir dir(d);
+        for (const QString &f : dir.entryList({QStringLiteral("*.verb")}, QDir::Files)) {
+            const QFileInfo fi(f);
+            if (fi.completeBaseName() != QLatin1String("last"))
+                names.insert(fi.completeBaseName());
+        }
+    }
+    m_presets = names.values();
+    m_presets.sort();
+    emit presetsChanged();
+}
+
+void VerbModel::loadPreset(const QString &nameOrPath)
+{
+    QString path;
+    if (nameOrPath.contains('/')) path = nameOrPath;
+    else {
+        const QString appDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                               + QStringLiteral("/huruverb/presets");
+        for (const QString &d : { QStringLiteral("presets"), appDir }) {
+            const QString cand = d + '/' + nameOrPath + QStringLiteral(".verb");
+            if (QFile::exists(cand)) { path = cand; break; }
+        }
+    }
+    if (path.isEmpty() || !QFile::exists(path)) {
+        setStatus(QStringLiteral("preset '%1' not found").arg(nameOrPath));
+        return;
+    }
+    HvPreset np;
+    char err[256] = "";
+    if (hv_preset_parse_file(path.toLocal8Bit().constData(), &np, err, sizeof(err)) != 0) {
+        setStatus(QStringLiteral("preset: %1").arg(QString::fromLocal8Bit(err)));
+        return;
+    }
+    pushUndo();
+    m_p = np;
+    m_demoSpectrum.clear();
+    m_presetName = nameOrPath.contains('/') ? QFileInfo(nameOrPath).completeBaseName() : nameOrPath;
+    if (m_shared) hv_shared_write_params(m_shared, &m_p);
+    saveLast();
+    setStatus(QStringLiteral("preset '%1'").arg(m_presetName));
+    emit changed();
+    emit bandsChanged();
+    emit presetChanged();
+}
+
+void VerbModel::reset()
+{
+    pushUndo();
+    hv_preset_default(&m_p);
+    m_demoSpectrum.clear();
+    m_presetName.clear();
+    commit();
+}
+
+void VerbModel::saveLast() const
+{
+    QDir().mkpath(m_stateDir);
+    hv_preset_save_file((m_stateDir + QStringLiteral("/last.verb")).toLocal8Bit().constData(), &m_p);
+}
+
+void VerbModel::loadLast()
+{
+    const QString path = m_stateDir + QStringLiteral("/last.verb");
+    if (!QFile::exists(path)) return;
+    HvPreset np;
+    char err[256] = "";
+    if (hv_preset_parse_file(path.toLocal8Bit().constData(), &np, err, sizeof(err)) == 0)
+        m_p = np;
+}
+
+void VerbModel::pollMeters()
+{
+    if (!m_demoSpectrum.isEmpty()) return;
+    if (!m_shared) return;
+    const double li = m_shared->in_level_db;
+    const double lo = m_shared->out_level_db;
+    const bool run = m_shared->running != 0;
+    bool changedMeter = (li != m_levelIn || lo != m_levelOut || run != m_running);
+    m_levelIn = li;
+    m_levelOut = lo;
+    m_running = run;
+    // spectrum moves whenever the plugin publishes new bins
+    if (changedMeter) emit metersChanged();
+    else emit metersChanged();
+}
+
+void VerbModel::demoSeed()
+{
+    HvPreset p;
+    hv_preset_default(&p);
+    p.space = 0.62f;
+    p.decay_rate = 1.2f;
+    p.predelay_ms = 24.0f;
+    p.character = 0.35f;
+    p.thickness = 0.55f;
+    p.distance = 0.35f;
+    p.brightness = 0.45f;
+    p.width = 1.15f;
+    p.mix = 0.3f;
+    p.decay_eq[0].enabled = 1;
+    p.decay_eq[0].shape = HV_DECAY_BELL;
+    p.decay_eq[0].freq = 1500.0f;
+    p.decay_eq[0].gain_db = 2.5f;
+    p.decay_eq[0].q = 1.2f;
+    p.decay_eq[1].enabled = 1;
+    p.decay_eq[1].shape = HV_DECAY_HIGH_SHELF;
+    p.decay_eq[1].freq = 5000.0f;
+    p.decay_eq[1].gain_db = -2.0f;
+    p.post_eq[0].enabled = 1;
+    p.post_eq[0].shape = HV_POST_HIGH_SHELF;
+    p.post_eq[0].freq = 7000.0f;
+    p.post_eq[0].gain_db = -2.5f;
+    p.post_eq[0].q = 0.707f;
+    m_p = p;
+    m_presetName = QStringLiteral("hall");
+    m_demoSpectrum.clear();
+    for (int b = 0; b < HV_BINS; ++b) {
+        const double x = double(b) / double(HV_BINS - 1);
+        m_demoSpectrum.append(-20.0 - 40.0 * x * x - 12.0 * std::sin(x * 23.0) + 8.0 * std::exp(-std::pow((x - 0.35) / 0.08, 2.0)));
+    }
+    m_levelIn = -14.2;
+    m_levelOut = -16.8;
+    m_running = true;
+    emit changed();
+    emit bandsChanged();
+    emit presetChanged();
+    emit metersChanged();
+}
+
+// ---- chain control (huruverb-ctl asynchronously, like the other windows) ----
+
+void VerbModel::refreshChain()
+{
+    if (m_chainBusy) return;
+    auto *proc = new QProcess(this);
+    proc->start(m_ctlPath, {QStringLiteral("status")});
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int, QProcess::ExitStatus) {
+                const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput());
+                bool on = false;
+                for (const QString &line : out.split('\n')) {
+                    if (line.startsWith(QLatin1String("conf:")) &&
+                        !line.contains(QLatin1String("(none)")))
+                        on = true;
+                }
+                if (on != m_chainOn) {
+                    m_chainOn = on;
+                    emit chainChanged();
+                }
+                proc->deleteLater();
+            });
+    connect(proc, &QProcess::errorOccurred, this, [proc]() { proc->deleteLater(); });
+}
+
+void VerbModel::toggleChain()
+{
+    if (m_chainBusy) return;
+    m_chainBusy = true;
+    emit chainChanged();
+    setStatus(m_chainOn ? QStringLiteral("disabling the huruverb chain — PipeWire restarts, audio drops ~2 s…")
+                        : QStringLiteral("enabling the huruverb chain — PipeWire restarts, audio drops ~2 s…"));
+    m_ctlProc = new QProcess(this);
+    m_ctlProc->start(m_ctlPath, {m_chainOn ? QStringLiteral("off") : QStringLiteral("on")});
+    connect(m_ctlProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus st) {
+                QProcess *proc = m_ctlProc;
+                m_ctlProc = nullptr;
+                const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput() + proc->readAllStandardError());
+                m_chainBusy = false;
+                if (st != QProcess::NormalExit || code != 0)
+                    setStatus(QStringLiteral("ctl failed: ") + out.trimmed().split('\n').last());
+                else
+                    setStatus(out.trimmed().split('\n').last());
+                if (proc) proc->deleteLater();
+                emit chainChanged();
+                QTimer::singleShot(1200, this, &VerbModel::refreshChain);
+            });
+    connect(m_ctlProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
+        QProcess *proc = m_ctlProc;
+        m_ctlProc = nullptr;
+        m_chainBusy = false;
+        if (proc) proc->deleteLater();
+        setStatus(QStringLiteral("could not run %1").arg(m_ctlPath));
+        emit chainChanged();
+    });
+}
+

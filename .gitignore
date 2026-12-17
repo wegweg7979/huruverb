@@ -1,0 +1,6 @@
+build/
+*.so
+/huruverb
+/tools/verb_harness
+/tools/hv_host_check
+*.o

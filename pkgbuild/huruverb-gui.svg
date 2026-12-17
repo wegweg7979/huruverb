@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- flexeq: a response curve with three band nodes. -->
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="#1a1b26"/>
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="none" stroke="#7aa2f7" stroke-opacity="0.35" stroke-width="1.5"/>
+  <path d="M10 40 C18 40 18 26 26 26 C32 26 30 40 38 40 C44 40 44 20 54 20" fill="none" stroke="#7aa2f7" stroke-width="3" stroke-linecap="round"/>
+  <line x1="10" y1="38" x2="54" y2="38" stroke="#414868" stroke-width="1"/>
+  <circle cx="26" cy="26" r="4" fill="#1a1b26" stroke="#9ece6a" stroke-width="2"/>
+  <circle cx="54" cy="20" r="4" fill="#1a1b26" stroke="#9ece6a" stroke-width="2"/>
+</svg>

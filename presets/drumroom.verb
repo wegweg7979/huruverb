@@ -1,0 +1,18 @@
+# huruverb - lively vintage drum room
+style = vintage
+space = 0.2
+decay_rate = 0.7
+predelay = 6
+character = 0.4
+thickness = 0.7
+distance = 0.15
+brightness = 0.5
+width = 1.1
+ducking = 0
+gate = 0 60
+freeze = 0
+mix = 0.25
+input = 0
+output = 0
+post_band = low_cut 60 0 0.707
+post_band = high_shelf 6000 1.5 0.707

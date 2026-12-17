@@ -1,0 +1,18 @@
+# huruverb - warm concert hall
+style = modern
+space = 0.62
+decay_rate = 1.2
+predelay = 24
+character = 0.35
+thickness = 0.55
+distance = 0.35
+brightness = 0.45
+width = 1.15
+ducking = 0
+gate = 0 80
+freeze = 0
+mix = 0.3
+input = 0
+output = 0
+decay_band = bell 1500 2.5 1.2
+post_band = high_shelf 7000 -2.5 0.707
