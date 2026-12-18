@@ -20,6 +20,9 @@ typedef struct {
     float im[GLUE_FFT_N_MAX];
     float window[GLUE_FFT_N_MAX];
     float last_db[GLUE_BINS_MAX];
+    /* FFT bin range for each log bin, computed once in init (they depend only on
+     * fs/fft_n/bins): the push loop used to redo ~5 pow()s per bin per FFT. */
+    int k0[GLUE_BINS_MAX], k1[GLUE_BINS_MAX];
     int primed;
 } GlueSpec;
 

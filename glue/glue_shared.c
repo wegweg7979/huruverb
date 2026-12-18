@@ -16,11 +16,15 @@
 
 static unsigned glue_open_counter;
 
-static void *glue_map(int fd, size_t size, struct stat *st, int *was_empty)
+static void *glue_map(int fd, size_t size, struct stat *st, int *was_empty, int create)
 {
     if (fstat(fd, st) != 0) return NULL;
     *was_empty = (st->st_size == 0);
     if ((size_t)st->st_size < size) {
+        /* create=0 must leave the file exactly as it found it: a short or
+         * corrupt file is rejected instead of being extended (mapping past EOF
+         * would SIGBUS on the first touch anyway). */
+        if (!create) return NULL;
         if (ftruncate(fd, (off_t)size) != 0) return NULL;
         st->st_size = (off_t)size;
     }
@@ -34,7 +38,7 @@ static int glue_make_backup(const char *path, char *out, size_t outsz)
         int n = snprintf(out, outsz, "%s.bak.%ld.%u", path,
                          (long)time(NULL), glue_open_counter++);
         if (n < 0 || n >= (int)outsz) return -1;
-        int fd = open(out, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        int fd = open(out, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (fd >= 0) return fd;
         if (errno != EEXIST) return -1;
     }
@@ -84,24 +88,22 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
     char lockpath[600];
     int ln = snprintf(lockpath, sizeof(lockpath), "%s.lock", path);
     if (ln < 0 || ln >= (int)sizeof(lockpath)) return NULL;
-    int lfd = open(lockpath, O_CREAT | O_RDWR, 0600);
+    /* O_CLOEXEC: a forked child (the GUIs spawn ctl scripts) must not inherit
+     * the lock fd and keep the flock alive after we close it. */
+    int lfd = open(lockpath, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (lfd < 0) return NULL;
     if (flock(lfd, LOCK_EX) != 0) { close(lfd); return NULL; }
 
     void *sh = NULL;
     for (int attempt = 0; attempt < 4 && !sh; ++attempt) {
-        int fd = open(path, O_RDWR | (create ? O_CREAT : 0), 0600);
-        if (fd < 0) {
-            if (errno != ENOENT) break;
-            if (!create) break;
-            continue;
-        }
+        int fd = open(path, O_RDWR | (create ? O_CREAT : 0) | O_CLOEXEC, 0600);
+        if (fd < 0) break; /* ENOENT with O_CREAT means the parent dir is gone */
 
         struct stat st;
         off_t orig_size = 0;
         int was_empty = 0;
         if (fstat(fd, &st) == 0) orig_size = st.st_size;
-        void *mem = glue_map(fd, size, &st, &was_empty);
+        void *mem = glue_map(fd, size, &st, &was_empty, create);
         close(fd);
         if (!mem) break;
 
@@ -115,20 +117,30 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
             break;
         }
 
-        if (create && *(uint32_t *)((char *)mem + magic_off) == legacy_magic &&
-            orig_size >= (off_t)legacy_size) {
+        /* Migrate only when the caller actually supplied a migration: with no
+         * callback the legacy mapping would be returned with the old header and
+         * every later read/write would fail validation. */
+        if (create && migrate &&
+            *(uint32_t *)((char *)mem + magic_off) == legacy_magic &&
+            legacy_size > 0 && orig_size >= (off_t)legacy_size) {
             char bak[600];
             int bfd = glue_make_backup(path, bak, sizeof(bak));
             if (bfd < 0) { munmap(mem, size); break; }
-            if (glue_copy_to(bfd, mem, size) != 0) { close(bfd); munmap(mem, size); break; }
+            size_t copy_len = (orig_size > 0 && (size_t)orig_size < size)
+                                  ? (size_t)orig_size : size;
+            if (glue_copy_to(bfd, mem, copy_len) != 0) { close(bfd); munmap(mem, size); break; }
             close(bfd);
             glue_shared_desc(g, mem, size, magic, schema,
                              preset_off, preset_size, magic_off, schema_off,
                              seq_off, pseq_off);
-            if (migrate && migrate(g, mem, migrate_user ? migrate_user : mem) != 0) {
+            if (migrate(g, mem, migrate_user ? migrate_user : mem) != 0) {
                 munmap(mem, size);
                 break;
             }
+            /* The glue owns the header: make sure a callback that forgot it
+             * cannot leave a mapping that fails glue_shared_valid(). */
+            *(uint32_t *)((char *)mem + magic_off) = magic;
+            *(uint32_t *)((char *)mem + schema_off) = schema;
             sh = mem;
             break;
         }
@@ -140,6 +152,8 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
                              preset_off, preset_size, magic_off, schema_off,
                              seq_off, pseq_off);
             if (reset) reset(g, reset_user ? reset_user : mem);
+            *(uint32_t *)((char *)mem + magic_off) = magic;
+            *(uint32_t *)((char *)mem + schema_off) = schema;
             sh = mem;
             break;
         }
@@ -154,18 +168,20 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
             if (errno == ENOENT) continue;
             break;
         }
-        fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0) {
             if (errno == EEXIST) continue;
             break;
         }
-        mem = glue_map(fd, size, &st, &was_empty);
+        mem = glue_map(fd, size, &st, &was_empty, 1);
         close(fd);
         if (!mem) break;
         glue_shared_desc(g, mem, size, magic, schema,
                          preset_off, preset_size, magic_off, schema_off,
                          seq_off, pseq_off);
         if (reset) reset(g, reset_user ? reset_user : mem);
+        *(uint32_t *)((char *)mem + magic_off) = magic;
+        *(uint32_t *)((char *)mem + schema_off) = schema;
         sh = mem;
         break;
     }
@@ -178,6 +194,11 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
 void glue_shared_close(GlueShared *g)
 {
     if (g && g->base) munmap(g->base, g->size);
+    if (g) {
+        g->base = NULL;
+        g->seq = NULL;
+        g->pseq = NULL;
+    }
 }
 
 static int glue_shared_valid(const GlueShared *g);
@@ -190,8 +211,8 @@ int glue_shared_initialised(const GlueShared *g)
 static int glue_shared_valid(const GlueShared *g)
 {
     if (!g || !g->base || !g->seq || !g->pseq) return 0;
-    if (g->preset_off + g->preset_size > g->size) return 0;
-    if (g->magic_off > g->size || g->schema_off > g->size) return 0;
+    if (g->preset_off > g->size || g->preset_size > g->size - g->preset_off) return 0;
+    if (g->magic_off > g->size - 4 || g->schema_off > g->size - 4) return 0;
     if (*(uint32_t *)((char *)g->base + g->magic_off) != g->magic) return 0;
     if (*(uint32_t *)((char *)g->base + g->schema_off) != g->schema) return 0;
     return 1;
@@ -216,10 +237,28 @@ int glue_shared_read_params(const GlueShared *g, void *preset)
 void glue_shared_write_params(const GlueShared *g, const void *preset)
 {
     if (!glue_shared_valid(g) || !preset) return;
-    unsigned s = __atomic_load_n(g->seq, __ATOMIC_RELAXED);
-    __atomic_store_n(g->seq, s + 1, __ATOMIC_RELEASE); /* odd = writing */
+
+    /* Acquire the odd (writing) state with a CAS instead of a blind store: two
+     * writers (e.g. the GUI and a CLI run it spawned, or a tool attaching to the
+     * live file) must serialize or their memcpys can interleave under the same
+     * even sequence number and hand readers a torn preset that passes the
+     * seqlock check. A stuck odd sequence (writer crashed mid-update) is left
+     * alone rather than compounded. */
+    unsigned s = 0;
+    int acquired = 0;
+    for (int i = 0; i < 10000; ++i) {
+        s = __atomic_load_n(g->seq, __ATOMIC_RELAXED);
+        if (s & 1u) continue; /* another writer is updating */
+        if (__atomic_compare_exchange_n(g->seq, &s, s + 1u, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            acquired = 1;
+            break;
+        }
+    }
+    if (!acquired) return;
+
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     memcpy((char *)g->base + g->preset_off, preset, g->preset_size);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    __atomic_store_n(g->seq, s + 2, __ATOMIC_RELEASE); /* even = done */
+    __atomic_store_n(g->seq, s + 2u, __ATOMIC_RELEASE); /* even = done */
 }

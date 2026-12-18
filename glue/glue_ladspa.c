@@ -8,18 +8,23 @@
 void glue_ladspa_run(GlueLadspa *g, float *inL, float *inR, float *outL, float *outR,
                      unsigned long samples)
 {
-    if (!g || !samples) return;
+    if (!g || !samples || !inL || !inR || !outL || !outR) return;
+    if (!g->chunk) g->chunk = 512;
 
     const int byp = g->bypass_port && *g->bypass_port > 0.5f;
-    *g->bypassed = byp;
+    if (g->bypassed) *g->bypassed = byp;
 
     /* Live parameters from the shared file (seqlock snapshot); only re-derive
-     * the coefficients when the writer actually changed them. */
+     * the coefficients when the writer actually changed them. An odd sequence
+     * means a writer is mid-update: leave it for the next block rather than
+     * applying a half-written preset. */
     if (g->shared) {
         unsigned s = __atomic_load_n(g->shared->seq, __ATOMIC_ACQUIRE);
-        if (s != *g->last_seq) {
+        if (s != *g->last_seq && !(s & 1u)) {
             if (glue_shared_read_params(g->shared, g->preset_buf)) {
                 g->apply_rt(g->dsp, g->preset_buf);
+                /* Store the sequence the snapshot was validated against; if a
+                 * newer write landed meanwhile the next block picks it up. */
                 *g->last_seq = s;
             }
         }
@@ -36,7 +41,12 @@ void glue_ladspa_run(GlueLadspa *g, float *inL, float *inR, float *outL, float *
             if (!isfinite(r)) r = 0.0f;
             g->in_buf[2 * i] = l;
             g->in_buf[2 * i + 1] = r;
-            if (!byp) g->mono_in[i] = 0.5f * (l + r);
+            if (!byp) {
+                g->mono_in[i] = 0.5f * (l + r);
+                /* Sanitised input: a NaN/Inf in the source must not poison the
+                 * published input level (the meter would show nan forever). */
+                *g->in_sq += (double)l * l;
+            }
         }
 
         if (!byp) g->process(g->dsp, g->in_buf, (int)n);
@@ -46,7 +56,6 @@ void glue_ladspa_run(GlueLadspa *g, float *inL, float *inR, float *outL, float *
             outR[done + i] = g->in_buf[2 * i + 1];
             if (byp) continue;
             g->mono_out[i] = 0.5f * (g->in_buf[2 * i] + g->in_buf[2 * i + 1]);
-            *g->in_sq += (double)inL[done + i] * inL[done + i];
             *g->out_sq += (double)outL[done + i] * outL[done + i];
         }
         *g->meter_frames += byp ? 0 : (int)n;

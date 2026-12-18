@@ -77,6 +77,17 @@ void glue_spec_init(GlueSpec *sp, int fs, int fft_n, int bins)
     sp->bins = bins;
     for (int i = 0; i < fft_n; ++i)
         sp->window[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * (float)i / (float)(fft_n - 1));
+    for (int b = 0; b < bins; ++b) {
+        double f0 = glue_bin_freq_n(b, bins);
+        double f1 = (b + 1 < bins) ? glue_bin_freq_n(b + 1, bins) : 20000.0;
+        if (b > 0) f0 = sqrt(glue_bin_freq_n(b - 1, bins) * f0);
+        if (b + 1 < bins) f1 = sqrt(glue_bin_freq_n(b + 1, bins) * glue_bin_freq_n(b, bins));
+        int k0 = bin_index_for(f0, sp->fs, fft_n);
+        int k1 = bin_index_for(f1, sp->fs, fft_n);
+        if (k1 < k0) k1 = k0;
+        sp->k0[b] = k0;
+        sp->k1[b] = k1;
+    }
     glue_spec_reset(sp);
 }
 
@@ -108,13 +119,7 @@ int glue_spec_push(GlueSpec *sp, const float *mono, int frames, float *bins_db)
 
         const int n = sp->fft_n;
         for (int b = 0; b < sp->bins; ++b) {
-            double f0 = glue_bin_freq_n(b, sp->bins);
-            double f1 = (b + 1 < sp->bins) ? glue_bin_freq_n(b + 1, sp->bins) : 20000.0;
-            if (b > 0) f0 = sqrt(glue_bin_freq_n(b - 1, sp->bins) * f0);
-            if (b + 1 < sp->bins) f1 = sqrt(glue_bin_freq_n(b + 1, sp->bins) * glue_bin_freq_n(b, sp->bins));
-            int k0 = bin_index_for(f0, sp->fs, n);
-            int k1 = bin_index_for(f1, sp->fs, n);
-            if (k1 < k0) k1 = k0;
+            const int k0 = sp->k0[b], k1 = sp->k1[b];
             double p2 = 0.0;
             for (int k = k0; k <= k1; ++k) {
                 double m2 = (double)sp->re[k] * sp->re[k] + (double)sp->im[k] * sp->im[k];
