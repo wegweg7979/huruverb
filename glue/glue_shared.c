@@ -125,7 +125,7 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
             glue_shared_desc(g, mem, size, magic, schema,
                              preset_off, preset_size, magic_off, schema_off,
                              seq_off, pseq_off);
-            if (migrate && migrate(g, mem, migrate_user) != 0) {
+            if (migrate && migrate(g, mem, migrate_user ? migrate_user : mem) != 0) {
                 munmap(mem, size);
                 break;
             }
@@ -139,7 +139,7 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
             glue_shared_desc(g, mem, size, magic, schema,
                              preset_off, preset_size, magic_off, schema_off,
                              seq_off, pseq_off);
-            if (reset) reset(g, reset_user);
+            if (reset) reset(g, reset_user ? reset_user : mem);
             sh = mem;
             break;
         }
@@ -165,7 +165,7 @@ void *glue_shared_open(GlueShared *g, const char *path, int create,
         glue_shared_desc(g, mem, size, magic, schema,
                          preset_off, preset_size, magic_off, schema_off,
                          seq_off, pseq_off);
-        if (reset) reset(g, reset_user);
+        if (reset) reset(g, reset_user ? reset_user : mem);
         sh = mem;
         break;
     }

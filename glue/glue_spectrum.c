@@ -1,5 +1,6 @@
 /* glue_spectrum.c - the FFT/log-bin engine, factored out of huruverb_shared.c
- * so huruverb/hurusat (and later flexeq) share one implementation. */
+ * and flexeq_dsp.c so huruverb/hurusat/flexeq share one implementation. The
+ * spec carries its own FFT/bin counts (4096/96 or 4096/128). */
 
 #include "glue_spectrum.h"
 
@@ -41,12 +42,18 @@ static void fft_radix2(float *re, float *im, int n)
     }
 }
 
-double glue_bin_freq(int b)
+static double glue_bin_freq_n(int b, int bins)
 {
     const double lo = 20.0, hi = 20000.0;
+    if (bins < 2) bins = 2;
     if (b < 0) b = 0;
-    if (b >= GLUE_BINS) b = GLUE_BINS - 1;
-    return lo * pow(hi / lo, (double)b / (double)(GLUE_BINS - 1));
+    if (b >= bins) b = bins - 1;
+    return lo * pow(hi / lo, (double)b / (double)(bins - 1));
+}
+
+double glue_bin_freq(int b)
+{
+    return glue_bin_freq_n(b, GLUE_BINS);
 }
 
 static int bin_index_for(double f, int fs, int n)
@@ -57,12 +64,19 @@ static int bin_index_for(double f, int fs, int n)
     return k;
 }
 
-void glue_spec_init(GlueSpec *sp, int fs)
+void glue_spec_init(GlueSpec *sp, int fs, int fft_n, int bins)
 {
+    if (!sp) return;
+    if (fft_n < 2) fft_n = 2;
+    if (fft_n > GLUE_FFT_N_MAX) fft_n = GLUE_FFT_N_MAX;
+    if (bins < 1) bins = 1;
+    if (bins > GLUE_BINS_MAX) bins = GLUE_BINS_MAX;
     memset(sp, 0, sizeof(*sp));
     sp->fs = fs > 0 ? fs : 48000;
-    for (int i = 0; i < GLUE_FFT_N; ++i)
-        sp->window[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * (float)i / (float)(GLUE_FFT_N - 1));
+    sp->fft_n = fft_n;
+    sp->bins = bins;
+    for (int i = 0; i < fft_n; ++i)
+        sp->window[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * (float)i / (float)(fft_n - 1));
     glue_spec_reset(sp);
 }
 
@@ -70,33 +84,34 @@ void glue_spec_reset(GlueSpec *sp)
 {
     sp->fill = 0;
     sp->primed = 0;
-    for (int b = 0; b < GLUE_BINS; ++b) sp->last_db[b] = -120.0f;
+    for (int b = 0; b < sp->bins; ++b) sp->last_db[b] = -120.0f;
 }
 
 int glue_spec_push(GlueSpec *sp, const float *mono, int frames, float *bins_db)
 {
+    if (!sp || !mono || !bins_db || sp->fft_n < 2 || sp->bins < 1) return 0;
     int produced = 0;
     int i = 0;
     while (i < frames) {
-        int take = GLUE_FFT_N - sp->fill;
+        int take = sp->fft_n - sp->fill;
         if (take > frames - i) take = frames - i;
         memcpy(&sp->time[sp->fill], &mono[i], (size_t)take * sizeof(float));
         sp->fill += take;
         i += take;
-        if (sp->fill < GLUE_FFT_N) break;
+        if (sp->fill < sp->fft_n) break;
 
-        for (int k = 0; k < GLUE_FFT_N; ++k) {
+        for (int k = 0; k < sp->fft_n; ++k) {
             sp->re[k] = sp->time[k] * sp->window[k];
             sp->im[k] = 0.0f;
         }
-        fft_radix2(sp->re, sp->im, GLUE_FFT_N);
+        fft_radix2(sp->re, sp->im, sp->fft_n);
 
-        const int n = GLUE_FFT_N;
-        for (int b = 0; b < GLUE_BINS; ++b) {
-            double f0 = glue_bin_freq(b);
-            double f1 = (b + 1 < GLUE_BINS) ? glue_bin_freq(b + 1) : 20000.0;
-            if (b > 0) f0 = sqrt(glue_bin_freq(b - 1) * f0);
-            if (b + 1 < GLUE_BINS) f1 = sqrt(glue_bin_freq(b + 1) * glue_bin_freq(b));
+        const int n = sp->fft_n;
+        for (int b = 0; b < sp->bins; ++b) {
+            double f0 = glue_bin_freq_n(b, sp->bins);
+            double f1 = (b + 1 < sp->bins) ? glue_bin_freq_n(b + 1, sp->bins) : 20000.0;
+            if (b > 0) f0 = sqrt(glue_bin_freq_n(b - 1, sp->bins) * f0);
+            if (b + 1 < sp->bins) f1 = sqrt(glue_bin_freq_n(b + 1, sp->bins) * glue_bin_freq_n(b, sp->bins));
             int k0 = bin_index_for(f0, sp->fs, n);
             int k1 = bin_index_for(f1, sp->fs, n);
             if (k1 < k0) k1 = k0;

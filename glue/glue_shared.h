@@ -1,7 +1,9 @@
 /* glue_shared.h - the mmap/seqlock state-file glue shared by the huruverb
  * family. The project owns the schema, preset type, legacy layout and
  * reset/migrate semantics; this owns the file lock, mapping, migration/backup
- * bookkeeping, seqlock and descriptor offsets. */
+ * bookkeeping, seqlock and descriptor offsets. `reset` receives the new mapping;
+ * `migrate` receives the old bytes and the destination (the new mapping when the
+ * caller has no separate destination). Both return 0 on success, nonzero to abort. */
 
 #ifndef GLUE_SHARED_H
 #define GLUE_SHARED_H
