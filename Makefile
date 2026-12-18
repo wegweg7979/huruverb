@@ -60,6 +60,13 @@ install-gui: bin/gui-build
 	install -m 644 pkgbuild/huruverb-gui.desktop $(DATADIR)/applications/huruverb-gui.desktop
 	install -m 644 pkgbuild/huruverb-gui.svg $(ICONDIR)/huruverb-gui.svg
 
+check: all tools/hv_host_check
+	./tools/verb_harness
+	./tools/smooth_check
+	./tools/shared_lifecycle_check
+	./tools/hv_fs_check
+	./tools/hv_host_check
+
 clean:
 	rm -f huruverb huruverb.so tools/verb_harness tools/hv_host_check \
 	      tools/shared_lifecycle_check tools/smooth_check tools/hv_fs_check
