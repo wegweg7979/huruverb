@@ -10,7 +10,7 @@ CONFDIR   ?= $(HOME)/.config/huruverb/presets
 SRC  = src/huruverb_dsp.c src/huruverb_presets.c
 HDRS = src/huruverb_dsp.h
 
-all: huruverb huruverb.so tools/verb_harness tools/shared_lifecycle_check
+all: huruverb huruverb.so tools/verb_harness tools/shared_lifecycle_check tools/smooth_check
 
 huruverb: src/huruverb_cli.c $(SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc -o $@ src/huruverb_cli.c $(SRC) $(LDLIBS)
@@ -35,6 +35,9 @@ tools/shared_lifecycle_check: tools/shared_lifecycle_check.c $(SRC) \
 	$(CC) $(CFLAGS) -Isrc -o $@ tools/shared_lifecycle_check.c $(SRC) \
 	    src/huruverb_shared.c $(LDLIBS)
 
+tools/smooth_check: tools/smooth_check.c $(SRC) $(HDRS)
+	$(CC) $(CFLAGS) -Isrc -o $@ tools/smooth_check.c $(SRC) $(LDLIBS)
+
 install: all
 	install -Dm755 huruverb $(BINDIR)/huruverb
 	install -Dm755 huruverb.so $(LADSPADIR)/huruverb.so
@@ -50,7 +53,7 @@ install-gui: bin/gui-build
 
 clean:
 	rm -f huruverb huruverb.so tools/verb_harness tools/hv_host_check \
-	      tools/shared_lifecycle_check
+	      tools/shared_lifecycle_check tools/smooth_check
 	rm -rf build
 
 DATADIR   ?= $(PREFIX)/share

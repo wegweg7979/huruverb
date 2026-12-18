@@ -154,7 +154,7 @@ static void hs_run(LADSPA_Handle inst, unsigned long SampleCount)
         if (s != p->last_seq) {
             HvPreset preset;
             if (hv_shared_read_params(p->shared, &preset)) {
-                hv_apply(&p->dsp, &preset);
+                hv_apply_rt(&p->dsp, &preset);
                 p->last_seq = s;
             }
         }

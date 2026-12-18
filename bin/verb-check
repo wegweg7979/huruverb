@@ -8,6 +8,9 @@ make -j"$(nproc)" >/dev/null
 echo "== harness (T60, brightness, decay EQ, post EQ, predelay, width, freeze, duck/gate, stability)"
 ./tools/verb_harness
 
+echo "== parameter smoothing / click test"
+./tools/smooth_check
+
 echo "== presets parse and print-config"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 for p in presets/*.verb; do

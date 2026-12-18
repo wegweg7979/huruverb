@@ -209,58 +209,105 @@ int hv_init(HvState *s, int fs, int ch)
     for (int c = 0; c < 2; ++c)
         for (int i = 0; i < HV_LINES; ++i) s->cur_delay[c][i] = s->tgt_delay[c][i],
             s->cur_g[c][i] = s->tgt_g[c][i];
+    s->rt_ready = 0; /* first hv_apply_rt after init applies instantly */
     return 0;
 }
 
-void hv_apply(HvState *s, const HvPreset *in)
-{
-    HvPreset p = *in;
-    hv_preset_clamp(&p);
-    s->cur = p;
-    const int fs = s->fs;
+/* ---- parameter smoothing ---------------------------------------------- */
+#define HV_CTRL 64
 
+static void hv_blend_preset(HvPreset *d, const HvPreset *s, float a)
+{
+    if (a <= 0.0f) return;
+    if (a >= 1.0f) { *d = *s; return; }
+#define BL(f) d->f = d->f + (s->f - d->f) * a
+    BL(space); BL(decay_rate); BL(predelay_ms); BL(character); BL(thickness);
+    BL(distance); BL(brightness); BL(width); BL(ducking_db); BL(gate_hold_ms);
+    BL(mix); BL(input_db); BL(output_db);
+    d->style = (a > 0.5f ? s->style : d->style);
+    d->gate_on = (a > 0.5f ? s->gate_on : d->gate_on);
+    d->freeze = (a > 0.5f ? s->freeze : d->freeze);
+    for (int b = 0; b < HV_MAX_BANDS; ++b) {
+        d->decay_eq[b].enabled = (a > 0.5f ? s->decay_eq[b].enabled : d->decay_eq[b].enabled);
+        d->decay_eq[b].shape = (a > 0.5f ? s->decay_eq[b].shape : d->decay_eq[b].shape);
+        BL(decay_eq[b].freq); BL(decay_eq[b].gain_db); BL(decay_eq[b].q);
+        d->post_eq[b].enabled = (a > 0.5f ? s->post_eq[b].enabled : d->post_eq[b].enabled);
+        d->post_eq[b].shape = (a > 0.5f ? s->post_eq[b].shape : d->post_eq[b].shape);
+        BL(post_eq[b].freq); BL(post_eq[b].gain_db); BL(post_eq[b].q);
+    }
+#undef BL
+}
+
+static void hv_update_derived(HvState *s, const HvPreset *p)
+{
+    const int fs = s->fs;
     float t60, size;
-    space_lookup(p.space, &t60, &size);
-    t60 *= p.decay_rate;
-    if (p.style == HV_PLATE) size *= 0.55f;
-    if (p.style == HV_VINTAGE) size *= 1.05f;
+    space_lookup(p->space, &t60, &size);
+    t60 *= p->decay_rate;
+    if (p->style == HV_PLATE) size *= 0.55f;
+    if (p->style == HV_VINTAGE) size *= 1.05f;
     s->t60_base = clampf(t60, 0.05f, 30.0f);
     s->room_size = clampf(size, 0.08f, 1.6f);
 
     /* Brightness: HF decay multiplier (0.25x at 0, 1x at 0.5, 4x at 1) */
-    s->damp_hf_ratio = (float)pow(4.0, ((double)p.brightness - 0.5) * 2.0);
+    s->damp_hf_ratio = (float)pow(4.0, ((double)p->brightness - 0.5) * 2.0);
 
-    const double fsr = (double)fs / 48000.0;
+    double apg = 0.35 + 0.40 * p->thickness + (p->style == HV_PLATE ? 0.15 : 0.0)
+               + 0.05 * p->distance;
+    s->ap_g = (float)clampd(apg, 0.0, 0.82);
+    double base_mod = (p->style == HV_VINTAGE ? 0.0006 : 0.0)
+                    + (p->style == HV_PLATE ? 0.0003 : 0.0);
+    s->mod_depth = (base_mod + (double)p->character * 0.0015) * (double)s->fs;
+    for (int i = 0; i < HV_LINES; ++i)
+        s->lfo_inc[i] = 2.0 * M_PI * (0.13 + 0.071 * i) / (double)s->fs;
+
+    s->duck_att = exp(-1.0 / (0.005 * (double)fs));
+    s->duck_rel = exp(-1.0 / (0.120 * (double)fs));
+    s->gate_att = exp(-1.0 / (0.0005 * (double)fs));
+    s->gate_rel = exp(-1.0 / (0.020 * (double)fs));
+
+    double er_cut = 12000.0 * pow(0.125, (double)p->distance); /* 12k -> 1.5k */
+    s->er_lp_a = 1.0 - exp(-2.0 * M_PI * er_cut / (double)fs);
+    s->g_lp = exp(-1.0 / (0.020 * (double)fs));
+}
+
+static void hv_update_delay_targets(HvState *s, const HvPreset *p)
+{
+    const double fsr = (double)s->fs / 48000.0;
     for (int c = 0; c < 2; ++c) {
         for (int i = 0; i < HV_LINES; ++i) {
             double D = kLineBase[i] * (double)s->room_size * fsr;
             if (D < 16.0) D = 16.0;
             if (D > HV_MAX_LINE - 256.0) D = HV_MAX_LINE - 256.0;
             s->tgt_delay[c][i] = D;
-            double g = pow(10.0, -3.0 * D / (s->t60_base * (double)fs));
+            double g = pow(10.0, -3.0 * D / (s->t60_base * (double)s->fs));
             if (g > 0.9995) g = 0.9995;
-            if (p.freeze) g = 0.99999;
+            if (p->freeze) g = 0.99999;
             s->tgt_g[c][i] = g;
         }
     }
-    s->g_lp = exp(-1.0 / (0.020 * (double)fs));
+}
 
+static void hv_design_fb_post(HvState *s, const HvPreset *p,
+                             HvBqC fb[2][HV_LINES][HV_MAX_BANDS + 1],
+                             int fb_n[2][HV_LINES],
+                             HvBqC post[HV_MAX_BANDS], int *post_n)
+{
     /* Feedback loop filters per line: decay bands + brightness shelf. */
     for (int c = 0; c < 2; ++c) {
         for (int i = 0; i < HV_LINES; ++i) {
             const double g = s->tgt_g[c][i];
-            int n = 0;
-            if (p.freeze) {
+            if (p->freeze) {
                 /* frozen tank: no damping, all filters bypassed */
-                s->fb_n[c][i] = 0;
+                fb_n[c][i] = 0;
                 continue;
             }
             double att = -20.0 * log10(g);
             double fdb[HV_MAX_BANDS + 1];
             int bands = 0;
             for (int b = 0; b < HV_MAX_BANDS; ++b) {
-                if (!p.decay_eq[b].enabled) continue;
-                fdb[bands] = decay_loop_gain_db(&p.decay_eq[b], att);
+                if (!p->decay_eq[b].enabled) continue;
+                fdb[bands] = decay_loop_gain_db(&p->decay_eq[b], att);
                 bands++;
             }
             /* brightness high shelf at 2.5 kHz */
@@ -279,66 +326,173 @@ void hv_apply(HvState *s, const HvPreset *in)
 
             int slot = 0;
             for (int b = 0, k = 0; b < HV_MAX_BANDS; ++b) {
-                if (!p.decay_eq[b].enabled) continue;
-                const HvDecayBand *db = &p.decay_eq[b];
-                HvBqC *co = &s->fb_c[c][i][slot++];
+                if (!p->decay_eq[b].enabled) continue;
+                const HvDecayBand *db = &p->decay_eq[b];
+                HvBqC *co = &fb[c][i][slot++];
                 if (db->shape == HV_DECAY_LOW_SHELF)
-                    bq_shelf(co, db->freq, 0.7071, fdb[k], fs, 0);
+                    bq_shelf(co, db->freq, 0.7071, fdb[k], s->fs, 0);
                 else if (db->shape == HV_DECAY_HIGH_SHELF)
-                    bq_shelf(co, db->freq, 0.7071, fdb[k], fs, 1);
+                    bq_shelf(co, db->freq, 0.7071, fdb[k], s->fs, 1);
                 else /* bell and notch are both bells; notch maps to negative gain */
-                    bq_bell(co, db->freq, db->q, fdb[k], fs);
+                    bq_bell(co, db->freq, db->q, fdb[k], s->fs);
                 k++;
             }
             {
-                HvBqC *co = &s->fb_c[c][i][slot++];
-                bq_shelf(co, 2500.0, 0.7071, fdb[shelf_slot], fs, 1);
+                HvBqC *co = &fb[c][i][slot++];
+                bq_shelf(co, 2500.0, 0.7071, fdb[shelf_slot], s->fs, 1);
             }
-            s->fb_n[c][i] = slot;
+            fb_n[c][i] = slot;
+            /* The compressed gain (EQ makeup) is the actual loop gain. */
             s->tgt_g[c][i] = gg;
-            (void)n;
         }
     }
 
     /* Post EQ */
-    s->post_n = 0;
+    *post_n = 0;
     for (int b = 0; b < HV_MAX_BANDS; ++b) {
-        const HvPostBand *pb = &p.post_eq[b];
+        const HvPostBand *pb = &p->post_eq[b];
         if (!pb->enabled) continue;
-        HvBqC *co = &s->post_c[s->post_n++];
+        HvBqC *co = &post[(*post_n)++];
         switch (pb->shape) {
-        case HV_POST_LOW_SHELF:  bq_shelf(co, pb->freq, 0.7071, pb->gain_db, fs, 0); break;
-        case HV_POST_HIGH_SHELF: bq_shelf(co, pb->freq, 0.7071, pb->gain_db, fs, 1); break;
-        case HV_POST_LOW_CUT:    bq_hp(co, pb->freq, 0.7071, fs); break;
-        case HV_POST_HIGH_CUT:   bq_lp(co, pb->freq, 0.7071, fs); break;
+        case HV_POST_LOW_SHELF:  bq_shelf(co, pb->freq, 0.7071, pb->gain_db, s->fs, 0); break;
+        case HV_POST_HIGH_SHELF: bq_shelf(co, pb->freq, 0.7071, pb->gain_db, s->fs, 1); break;
+        case HV_POST_LOW_CUT:    bq_hp(co, pb->freq, 0.7071, s->fs); break;
+        case HV_POST_HIGH_CUT:   bq_lp(co, pb->freq, 0.7071, s->fs); break;
         case HV_POST_BELL:
-        default:                 bq_bell(co, pb->freq, pb->q, pb->gain_db, fs); break;
+        default:                 bq_bell(co, pb->freq, pb->q, pb->gain_db, s->fs); break;
         }
     }
+}
 
-    /* diffusion / modulation / detector constants */
-    double apg = 0.35 + 0.40 * p.thickness + (p.style == HV_PLATE ? 0.15 : 0.0)
-               + 0.05 * p.distance;
-    s->ap_g = (float)clampd(apg, 0.0, 0.82);
-    double base_mod = (p.style == HV_VINTAGE ? 0.0006 : 0.0)
-                    + (p.style == HV_PLATE ? 0.0003 : 0.0);
-    s->mod_depth = (base_mod + (double)p.character * 0.0015) * (double)fs;
-    for (int i = 0; i < HV_LINES; ++i)
-        s->lfo_inc[i] = 2.0 * M_PI * (0.13 + 0.071 * i) / (double)fs;
-
-    s->duck_att = exp(-1.0 / (0.005 * (double)fs));
-    s->duck_rel = exp(-1.0 / (0.120 * (double)fs));
-    s->gate_att = exp(-1.0 / (0.0005 * (double)fs));
-    s->gate_rel = exp(-1.0 / (0.020 * (double)fs));
-
-    double er_cut = 12000.0 * pow(0.125, (double)p.distance); /* 12k -> 1.5k */
-    s->er_lp_a = 1.0 - exp(-2.0 * M_PI * er_cut / (double)fs);
-
+static void hv_design_current(HvState *s, const HvPreset *p)
+{
+    hv_update_derived(s, p);
+    hv_update_delay_targets(s, p);
+    hv_design_fb_post(s, p, s->fb_c, s->fb_n, s->post_c, &s->post_n);
     for (int c = 0; c < 2; ++c)
         for (int i = 0; i < HV_LINES; ++i) {
             if (s->cur_delay[c][i] < 1.0) s->cur_delay[c][i] = s->tgt_delay[c][i];
-            if (s->cur_g[c][i] <= 0.0 || s->cur_g[c][i] >= 1.0) s->cur_g[c][i] = s->tgt_g[c][i];
+            if (s->cur_g[c][i] <= 0.0 || s->cur_g[c][i] >= 1.0)
+                s->cur_g[c][i] = s->tgt_g[c][i];
         }
+}
+
+static void hv_slew_bq(HvBqC *d, const HvBqC *t, float a)
+{
+    d->b0 += (t->b0 - d->b0) * a;
+    d->b1 += (t->b1 - d->b1) * a;
+    d->b2 += (t->b2 - d->b2) * a;
+    d->a1 += (t->a1 - d->a1) * a;
+    d->a2 += (t->a2 - d->a2) * a;
+}
+
+static int hv_preset_converged(const HvPreset *d, const HvPreset *t)
+{
+    if (d->style != t->style || d->gate_on != t->gate_on || d->freeze != t->freeze)
+        return 0;
+    if (fabsf(d->space - t->space) > 1e-4f ||
+        fabsf(d->decay_rate - t->decay_rate) > 1e-4f ||
+        fabsf(d->predelay_ms - t->predelay_ms) > 1e-4f ||
+        fabsf(d->character - t->character) > 1e-4f ||
+        fabsf(d->thickness - t->thickness) > 1e-4f ||
+        fabsf(d->distance - t->distance) > 1e-4f ||
+        fabsf(d->brightness - t->brightness) > 1e-4f ||
+        fabsf(d->width - t->width) > 1e-4f ||
+        fabsf(d->ducking_db - t->ducking_db) > 1e-4f ||
+        fabsf(d->gate_hold_ms - t->gate_hold_ms) > 1e-4f ||
+        fabsf(d->mix - t->mix) > 1e-4f ||
+        fabsf(d->input_db - t->input_db) > 1e-4f ||
+        fabsf(d->output_db - t->output_db) > 1e-4f)
+        return 0;
+    for (int b = 0; b < HV_MAX_BANDS; ++b) {
+        if (d->decay_eq[b].enabled != t->decay_eq[b].enabled ||
+            d->decay_eq[b].shape != t->decay_eq[b].shape ||
+            fabsf(d->decay_eq[b].freq - t->decay_eq[b].freq) > 1e-3f ||
+            fabsf(d->decay_eq[b].gain_db - t->decay_eq[b].gain_db) > 1e-3f ||
+            fabsf(d->decay_eq[b].q - t->decay_eq[b].q) > 1e-3f)
+            return 0;
+        if (d->post_eq[b].enabled != t->post_eq[b].enabled ||
+            d->post_eq[b].shape != t->post_eq[b].shape ||
+            fabsf(d->post_eq[b].freq - t->post_eq[b].freq) > 1e-3f ||
+            fabsf(d->post_eq[b].gain_db - t->post_eq[b].gain_db) > 1e-3f ||
+            fabsf(d->post_eq[b].q - t->post_eq[b].q) > 1e-3f)
+            return 0;
+    }
+    return 1;
+}
+    static void hv_control_update(HvState *s)
+{
+    /* Blend the preset over ~10 ms, then slew the feedback/post coefficients
+     * over ~5 ms. Topology changes (band on/off, freeze) snap filters and
+     * drop their states so old ringing cannot feed new coefficients. */
+    const double tau = 0.010;
+    float a = (float)(1.0 - exp(-HV_CTRL / (tau * (double)s->fs)));
+    hv_blend_preset(&s->cur, &s->tgt, a);
+    hv_update_derived(s, &s->cur);
+    hv_update_delay_targets(s, &s->cur);
+    hv_design_fb_post(s, &s->cur, s->fb_tgt, s->fb_n_tgt, s->post_tgt, &s->post_n_tgt);
+
+    int topology = 0;
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < HV_LINES; ++i)
+            if (s->fb_n_tgt[c][i] != s->fb_n[c][i]) topology = 1;
+    if (s->post_n_tgt != s->post_n) topology = 1;
+
+    if (topology) {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < HV_LINES; ++i) {
+                int n = s->fb_n_tgt[c][i];
+                for (int k = 0; k < n; ++k) s->fb_c[c][i][k] = s->fb_tgt[c][i][k];
+                s->fb_n[c][i] = n;
+            }
+        for (int k = 0; k < s->post_n_tgt; ++k) s->post_c[k] = s->post_tgt[k];
+        s->post_n = s->post_n_tgt;
+        memset(s->fb_s, 0, sizeof(s->fb_s));
+        memset(s->post_s, 0, sizeof(s->post_s));
+    } else {
+        float ac = (float)(1.0 - exp(-HV_CTRL / (0.005 * (double)s->fs)));
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < HV_LINES; ++i) {
+                int n = s->fb_n[c][i];
+                for (int k = 0; k < n; ++k)
+                    hv_slew_bq(&s->fb_c[c][i][k], &s->fb_tgt[c][i][k], ac);
+            }
+        for (int k = 0; k < s->post_n; ++k)
+            hv_slew_bq(&s->post_c[k], &s->post_tgt[k], ac);
+    }
+
+    if (hv_preset_converged(&s->cur, &s->tgt)) {
+        /* Preset settled: snap filters to targets and stop the control loop. */
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < HV_LINES; ++i) {
+                int n = s->fb_n_tgt[c][i];
+                for (int k = 0; k < n; ++k) s->fb_c[c][i][k] = s->fb_tgt[c][i][k];
+                s->fb_n[c][i] = n;
+            }
+        for (int k = 0; k < s->post_n_tgt; ++k) s->post_c[k] = s->post_tgt[k];
+        s->post_n = s->post_n_tgt;
+        s->rt_active = 0;
+    }
+}
+
+void hv_apply(HvState *s, const HvPreset *in)
+{
+    HvPreset p = *in;
+    hv_preset_clamp(&p);
+    s->cur = p;
+    hv_design_current(s, &p);
+    s->tgt = p;
+    s->rt_ready = 1;
+    s->rt_active = 0;
+}
+
+void hv_apply_rt(HvState *s, const HvPreset *in)
+{
+    HvPreset p = *in;
+    hv_preset_clamp(&p);
+    if (!s->rt_ready) { hv_apply(s, &p); return; } /* first apply: instant, like the CLI */
+    s->tgt = p;
+    s->rt_active = 1;
 }
 
 /* ---- curve evaluation for the GUI ----------------------------------------- */
@@ -390,7 +544,23 @@ static inline double read_interp(const float *buf, double pos, int mask)
     return (double)a * (1.0 - fr) + (double)b * fr;
 }
 
+static void hv_process_chunk(HvState *s, float *buf, int frames);
+
 void hv_process(HvState *s, float *buf, int frames)
+{
+    /* Process in control-rate chunks so a pending preset change is applied
+     * between chunks, not once per host block. */
+    int done = 0;
+    while (done < frames) {
+        int n = frames - done;
+        if (n > HV_CTRL) n = HV_CTRL;
+        if (s->rt_active) hv_control_update(s);
+        hv_process_chunk(s, buf + 2 * done, n);
+        done += n;
+    }
+}
+
+static void hv_process_chunk(HvState *s, float *buf, int frames)
 {
     const HvPreset *p = &s->cur;
     const int fs = s->fs;

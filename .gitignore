@@ -5,3 +5,4 @@ build/
 /tools/hv_host_check
 *.o
 /tools/shared_lifecycle_check
+/tools/smooth_check

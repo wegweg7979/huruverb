@@ -103,6 +103,16 @@ typedef struct {
     double cur_g[2][HV_LINES];
     double g_lp;           /* one-pole coefficient for parameter smoothing */
 
+    /* real-time smoothing: target preset + filter targets, blended at the
+     * control rate so parameter changes do not re-design coefficients at once */
+    HvPreset tgt;
+    int rt_ready;
+    int rt_active;
+    HvBqC fb_tgt[2][HV_LINES][HV_MAX_BANDS + 1];
+    int fb_n_tgt[2][HV_LINES];
+    HvBqC post_tgt[HV_MAX_BANDS];
+    int post_n_tgt;
+
     /* feedback loop filters: up to 6 decay bands + 1 brightness shelf */
     HvBqC fb_c[2][HV_LINES][HV_MAX_BANDS + 1];
     HvBqS fb_s[2][HV_LINES][HV_MAX_BANDS + 1];
@@ -146,6 +156,10 @@ typedef struct {
 /* ---- lifecycle ---- */
 int  hv_init(HvState *s, int fs, int ch);
 void hv_apply(HvState *s, const HvPreset *p);
+/* Same as hv_apply but smooths preset changes over ~10 ms and slews filter
+ * coefficients over ~5 ms instead of re-designing them immediately. The first
+ * call after init applies the preset instantly (matching the CLI/harness). */
+void hv_apply_rt(HvState *s, const HvPreset *p);
 /* Process `frames` interleaved stereo frames in place. */
 void hv_process(HvState *s, float *buf, int frames);
 
