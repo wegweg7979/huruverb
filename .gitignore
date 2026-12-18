@@ -6,3 +6,4 @@ build/
 *.o
 /tools/shared_lifecycle_check
 /tools/smooth_check
+/tools/hv_fs_check
