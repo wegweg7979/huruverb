@@ -16,11 +16,13 @@
 
 #define HV_BINS        96
 #define HV_FFT_N       4096
-#define HV_SHARED_MAGIC 0x48565631u /* "HVV1" */
+#define HV_SHARED_MAGIC 0x48565632u /* "HVV2" (schema bumped: bypassed flag) */
+#define HV_SCHEMA       2u
 
 typedef struct {
     unsigned int magic;
     int fs;
+    uint32_t schema;
 
     /* ---- parameters, written by the GUI under `seq` ---- */
     volatile unsigned int seq;
@@ -29,6 +31,7 @@ typedef struct {
     /* ---- what the engine is doing, written under `pseq` ---- */
     volatile unsigned int pseq;
     int running;
+    int bypassed;             /* set by the plugin while its bypass port is up */
     unsigned long long frames;
     float in_level_db, out_level_db;
     float in_bins_db[HV_BINS];

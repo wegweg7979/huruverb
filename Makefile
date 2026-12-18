@@ -10,7 +10,7 @@ CONFDIR   ?= $(HOME)/.config/huruverb/presets
 SRC  = src/huruverb_dsp.c src/huruverb_presets.c
 HDRS = src/huruverb_dsp.h
 
-all: huruverb huruverb.so tools/verb_harness
+all: huruverb huruverb.so tools/verb_harness tools/shared_lifecycle_check
 
 huruverb: src/huruverb_cli.c $(SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc -o $@ src/huruverb_cli.c $(SRC) $(LDLIBS)
@@ -30,6 +30,11 @@ tools/hv_host_check: tools/hv_host_check.c $(SRC) src/huruverb_shared.c \
 	$(CC) $(CFLAGS) -Isrc -o $@ tools/hv_host_check.c $(SRC) \
 	    src/huruverb_shared.c -ldl $(LDLIBS)
 
+tools/shared_lifecycle_check: tools/shared_lifecycle_check.c $(SRC) \
+        src/huruverb_shared.c $(HDRS) src/huruverb_shared.h
+	$(CC) $(CFLAGS) -Isrc -o $@ tools/shared_lifecycle_check.c $(SRC) \
+	    src/huruverb_shared.c $(LDLIBS)
+
 install: all
 	install -Dm755 huruverb $(BINDIR)/huruverb
 	install -Dm755 huruverb.so $(LADSPADIR)/huruverb.so
@@ -44,7 +49,8 @@ install-gui: bin/gui-build
 	install -m 644 pkgbuild/huruverb-gui.svg $(ICONDIR)/huruverb-gui.svg
 
 clean:
-	rm -f huruverb huruverb.so tools/verb_harness tools/hv_host_check
+	rm -f huruverb huruverb.so tools/verb_harness tools/hv_host_check \
+	      tools/shared_lifecycle_check
 	rm -rf build
 
 DATADIR   ?= $(PREFIX)/share

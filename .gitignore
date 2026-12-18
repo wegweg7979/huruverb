@@ -4,3 +4,4 @@ build/
 /tools/verb_harness
 /tools/hv_host_check
 *.o
+/tools/shared_lifecycle_check

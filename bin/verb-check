@@ -54,11 +54,11 @@ PY
 echo "== ffmpeg round-trip: wav in -> wav out"
 ffmpeg -v error -y -f f32le -ar 48000 -ac 2 -i "$tmp/in.raw" "$tmp/in.wav"
 ./huruverb --preset plate "$tmp/in.wav" "$tmp/out.wav"
-ffprobe -v error -show_entries stream=sample_rate,channels,duration -of default=nw=1 "$tmp/out.wav" | sed 's/^/     /'
+ffprobe -v error -f wav -show_entries stream=sample_rate,channels,duration -of default=nw=1 "$tmp/out.wav" | sed 's/^/     /'
 python3 - "$tmp" <<'PY'
 import sys, subprocess, array, math
 tmp = sys.argv[1]
-out = subprocess.run(['ffmpeg','-v','error','-i',tmp+'/out.wav','-f','f32le','-'],capture_output=True).stdout
+out = subprocess.run(['ffmpeg','-v','error','-f','wav','-i',tmp+'/out.wav','-f','f32le','-'],capture_output=True).stdout
 a = array.array('f'); a.frombytes(out)
 assert len(a) > 48000
 peak = max(abs(v) for v in a)
@@ -71,6 +71,9 @@ echo "all CLI checks passed"
 echo "== LADSPA host wrapper (bit-identical, live edit, bypass, meters)"
 make -j"$(nproc)" huruverb.so tools/hv_host_check >/dev/null
 ./tools/hv_host_check ./huruverb.so
+
+echo "== shared-file lifecycle (legacy migration/backup, short file, corrupt)"
+./tools/shared_lifecycle_check
 
 echo "== PipeWire config against a private host (port map, controls)"
 bash bin/chain-check
