@@ -21,6 +21,7 @@
 
 #include "huruverb_dsp.h"
 #include "huruverb_shared.h"
+#include "glue_ladspa.h"
 
 #define HV_PLUGIN_CHUNK 512
 #define HV_UNIQUE_ID 23001u
@@ -29,6 +30,7 @@ typedef struct {
     HvState dsp;
     HvSpec spec_in, spec_out;
     HvShared *shared;
+    HvPreset preset_buf;
     char *shared_path;
     unsigned long fs;
     int ch;
@@ -135,86 +137,56 @@ static void hs_activate(LADSPA_Handle inst)
     p->ready = 1;
 }
 
+static void hv_process_adapter(void *dsp, float *buf, int n)
+{
+    hv_process((HvState *)dsp, buf, n);
+}
+
+static void hv_apply_rt_adapter(void *dsp, const void *preset)
+{
+    hv_apply_rt((HvState *)dsp, (const HvPreset *)preset);
+}
+
+static void hv_publish_adapter(void *ctx)
+{
+    publish((Plugin *)ctx);
+}
+
 static void hs_run(LADSPA_Handle inst, unsigned long SampleCount)
 {
     Plugin *p = (Plugin *)inst;
     if (!p || !SampleCount) return;
     LADSPA_Data *inL = p->port[0], *inR = p->port[1];
     LADSPA_Data *outL = p->port[2], *outR = p->port[3];
-    LADSPA_Data *bypass = p->port[4];
     if (!inL || !inR || !outL || !outR) return;
-    const int byp = bypass && *bypass > 0.5f;
-    p->bypassed = byp;
     ensure_shared(p);
 
-    /* live parameters from the shared file (seqlock snapshot); only re-derive
-     * the coefficients when the writer actually changed them. */
-    if (p->shared) {
-        unsigned s = __atomic_load_n(&p->shared->seq, __ATOMIC_ACQUIRE);
-        if (s != p->last_seq) {
-            HvPreset preset;
-            if (hv_shared_read_params(p->shared, &preset)) {
-                hv_apply_rt(&p->dsp, &preset);
-                p->last_seq = s;
-            }
-        }
-    }
+    GlueShared g;
+    glue_shared_desc(&g, p->shared, HV_SHARED_SIZE, HV_SHARED_MAGIC, HV_SCHEMA,
+        offsetof(HvShared, preset), sizeof(HvPreset),
+        offsetof(HvShared, magic), offsetof(HvShared, schema),
+        offsetof(HvShared, seq), offsetof(HvShared, pseq));
 
-    unsigned long done = 0;
-    while (done < SampleCount) {
-        unsigned long n = SampleCount - done;
-        if (n > HV_PLUGIN_CHUNK) n = HV_PLUGIN_CHUNK;
-
-        for (unsigned long i = 0; i < n; ++i) {
-            float l = inL[done + i], r = inR[done + i];
-            if (!isfinite(l)) l = 0.0f;
-            if (!isfinite(r)) r = 0.0f;
-            p->in_buf[2 * i] = l;
-            p->in_buf[2 * i + 1] = r;
-            if (!byp) p->mono_in[i] = 0.5f * (l + r);
-        }
-
-        if (!byp) hv_process(&p->dsp, p->in_buf, (int)n);
-
-        for (unsigned long i = 0; i < n; ++i) {
-            outL[done + i] = p->in_buf[2 * i];
-            outR[done + i] = p->in_buf[2 * i + 1];
-            if (byp) continue;
-            p->mono_out[i] = 0.5f * (p->in_buf[2 * i] + p->in_buf[2 * i + 1]);
-            p->in_sq += (double)inL[done + i] * inL[done + i];
-            p->out_sq += (double)outL[done + i] * outL[done + i];
-        }
-        p->meter_frames += byp ? 0 : (int)n;
-
-        int fresh = 0;
-        if (!byp) {
-            if (hv_spec_push(&p->spec_in, p->mono_in, (int)n, p->in_bins)) fresh = 1;
-            if (hv_spec_push(&p->spec_out, p->mono_out, (int)n, p->out_bins)) fresh = 1;
-            if (fresh) p->bins_valid = 1;
-        } else {
-            /* Bypassed: no analysis/meter work, and the GUI sees the flag. */
-            p->bins_valid = 0;
-            p->has_level = 0;
-            p->in_sq = p->out_sq = 0.0;
-        }
-
-        done += n;
-    }
-
-    if (!byp && p->meter_frames > 0) {
-        double isq = p->in_sq / p->meter_frames, osq = p->out_sq / p->meter_frames;
-        p->in_level_db = (float)(10.0 * log10(isq + 1e-30));
-        p->out_level_db = (float)(10.0 * log10(osq + 1e-30));
-        p->has_level = 1;
-        p->in_sq = p->out_sq = 0.0;
-        p->meter_frames = 0;
-    } else {
-        p->has_level = 0;
-        p->meter_frames = 0;
-        p->in_sq = p->out_sq = 0.0;
-    }
-    p->frames += (unsigned long long)SampleCount;
-    publish(p);
+    GlueLadspa gl = {
+        .dsp = &p->dsp,
+        .spec_in = &p->spec_in, .spec_out = &p->spec_out,
+        .shared = p->shared ? &g : NULL,
+        .in_buf = p->in_buf, .mono_in = p->mono_in, .mono_out = p->mono_out,
+        .in_bins = p->in_bins, .out_bins = p->out_bins,
+        .preset_buf = &p->preset_buf, .preset_size = sizeof(HvPreset),
+        .last_seq = &p->last_seq, .frames = &p->frames,
+        .bins_valid = &p->bins_valid, .has_level = &p->has_level,
+        .in_sq = &p->in_sq, .out_sq = &p->out_sq, .meter_frames = &p->meter_frames,
+        .in_level_db = &p->in_level_db, .out_level_db = &p->out_level_db,
+        .bypassed = &p->bypassed, .bypass_port = (float *)p->port[4],
+        .chunk = HV_PLUGIN_CHUNK,
+        .process = hv_process_adapter,
+        .apply_rt = hv_apply_rt_adapter,
+        .publish = hv_publish_adapter,
+        .publish_ctx = p,
+    };
+    glue_ladspa_run(&gl, (float *)inL, (float *)inR, (float *)outL, (float *)outR,
+        SampleCount);
 }
 
 static void hs_deactivate(LADSPA_Handle inst)

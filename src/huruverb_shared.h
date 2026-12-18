@@ -12,12 +12,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "glue_spectrum.h"
 #include "huruverb_dsp.h"
 
-#define HV_BINS        96
-#define HV_FFT_N       4096
+#define HV_BINS        GLUE_BINS
+#define HV_FFT_N       GLUE_FFT_N
 #define HV_SHARED_MAGIC 0x48565632u /* "HVV2" (schema bumped: bypassed flag) */
 #define HV_SCHEMA       2u
+#define HV_SHARED_SIZE  (1u * 1024u * 1024u)
 
 typedef struct {
     unsigned int magic;
@@ -53,21 +55,14 @@ void hv_shared_write_params(HvShared *sh, const HvPreset *p);
 int hv_preset_save_file(const char *path, const HvPreset *p);
 
 /* Log-spaced spectrum engine (shared by the GUI analyser; no alloc at run). */
-typedef struct {
-    int fs;
-    int fill;
-    float time[HV_FFT_N];
-    float re[HV_FFT_N];
-    float im[HV_FFT_N];
-    float window[HV_FFT_N];
-    float last_db[HV_BINS];
-    int primed;
-} HvSpec;
+typedef GlueSpec HvSpec;
 
-void hv_spec_init(HvSpec *sp, int fs);
-void hv_spec_reset(HvSpec *sp);
-int  hv_spec_push(HvSpec *sp, const float *mono, int frames, float *bins_db);
-double hv_bin_freq(int b);
+static inline void hv_spec_init(HvSpec *sp, int fs) { glue_spec_init(sp, fs); }
+static inline void hv_spec_reset(HvSpec *sp) { glue_spec_reset(sp); }
+static inline int hv_spec_push(HvSpec *sp, const float *mono, int frames,
+                              float *bins_db)
+{ return glue_spec_push(sp, mono, frames, bins_db); }
+static inline double hv_bin_freq(int b) { return glue_bin_freq(b); }
 
 #ifdef __cplusplus
 }
