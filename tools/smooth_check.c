@@ -87,7 +87,7 @@ static void run_case(const HvPreset *init, const HvPreset *step, int smoothed,
 static double max_adj(const float *buf, int start, int len)
 {
     double m = 0.0;
-    for (int i = start + 1; i < start + len; ++i) {
+    for (int i = start; i < start + len; ++i) {
         double d = fabs((double)buf[2 * i] - (double)buf[2 * i - 1]);
         if (d > m) m = d;
     }
