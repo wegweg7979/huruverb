@@ -54,7 +54,8 @@ install: all
 	mkdir -p $(CONFDIR)
 	install -m 644 presets/*.verb $(CONFDIR)/
 
-install-gui: bin/gui-build
+install-gui:
+	bin/gui-build
 	install -d $(BINDIR) $(DATADIR)/applications $(ICONDIR)
 	install -m 755 build/huruverb-gui $(BINDIR)/huruverb-gui
 	install -m 644 pkgbuild/huruverb-gui.desktop $(DATADIR)/applications/huruverb-gui.desktop

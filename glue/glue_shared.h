@@ -20,6 +20,10 @@ typedef struct {
     volatile unsigned int *seq, *pseq;
 } GlueShared;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void glue_shared_desc(GlueShared *g, void *base, size_t size,
                       uint32_t magic, uint32_t schema,
                       size_t preset_off, size_t preset_size,
@@ -40,5 +44,9 @@ void glue_shared_close(GlueShared *g);
 int  glue_shared_initialised(const GlueShared *g);
 int  glue_shared_read_params(const GlueShared *g, void *preset);
 void glue_shared_write_params(const GlueShared *g, const void *preset);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

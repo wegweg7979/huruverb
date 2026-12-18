@@ -23,9 +23,17 @@ typedef struct {
     int primed;
 } GlueSpec;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void glue_spec_init(GlueSpec *sp, int fs, int fft_n, int bins);
 void glue_spec_reset(GlueSpec *sp);
 int  glue_spec_push(GlueSpec *sp, const float *mono, int frames, float *bins_db);
 double glue_bin_freq(int b);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

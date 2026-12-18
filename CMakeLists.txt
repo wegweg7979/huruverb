@@ -17,9 +17,11 @@ add_library(huruverb_gui_core STATIC
   src/huruverb_dsp.c
   src/huruverb_shared.c
   src/huruverb_presets.c
+  glue/glue_shared.c
+  glue/glue_spectrum.c
   src/gui/verbmodel.cpp src/gui/verbmodel.h
   src/gui/theme.cpp src/gui/theme.h)
-target_include_directories(huruverb_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/gui ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(huruverb_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/gui ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../huruverb/glue)
 target_link_libraries(huruverb_gui_core PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 m)
 target_compile_options(huruverb_gui_core PUBLIC -Wall -Wextra)
 
