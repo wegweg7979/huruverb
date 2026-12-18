@@ -10,7 +10,7 @@ CONFDIR   ?= $(HOME)/.config/huruverb/presets
 SRC  = src/huruverb_dsp.c src/huruverb_presets.c
 HDRS = src/huruverb_dsp.h
 
-all: huruverb huruverb.so tools/verb_harness tools/shared_lifecycle_check tools/smooth_check
+all: huruverb huruverb.so tools/verb_harness tools/shared_lifecycle_check tools/smooth_check tools/hv_fs_check
 
 huruverb: src/huruverb_cli.c $(SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc -o $@ src/huruverb_cli.c $(SRC) $(LDLIBS)
@@ -38,6 +38,11 @@ tools/shared_lifecycle_check: tools/shared_lifecycle_check.c $(SRC) \
 tools/smooth_check: tools/smooth_check.c $(SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc -o $@ tools/smooth_check.c $(SRC) $(LDLIBS)
 
+# Includes the DSP source to reach the static ER tap table; do not link $(SRC)
+# as well or the symbols would be duplicated.
+tools/hv_fs_check: tools/hv_fs_check.c src/huruverb_presets.c $(HDRS)
+	$(CC) $(CFLAGS) -Isrc -o $@ tools/hv_fs_check.c src/huruverb_presets.c $(LDLIBS)
+
 install: all
 	install -Dm755 huruverb $(BINDIR)/huruverb
 	install -Dm755 huruverb.so $(LADSPADIR)/huruverb.so
@@ -53,7 +58,7 @@ install-gui: bin/gui-build
 
 clean:
 	rm -f huruverb huruverb.so tools/verb_harness tools/hv_host_check \
-	      tools/shared_lifecycle_check tools/smooth_check
+	      tools/shared_lifecycle_check tools/smooth_check tools/hv_fs_check
 	rm -rf build
 
 DATADIR   ?= $(PREFIX)/share

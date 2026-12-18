@@ -589,6 +589,20 @@ static void hv_process_chunk(HvState *s, float *buf, int frames)
     if (ap_scale < 0.35) ap_scale = 0.35;
     if (ap_scale > 1.8) ap_scale = 1.8;
 
+    /* Hoisted out of the per-sample loop: the ER tap distances and the
+     * allpass delays depend only on the preset/fs, which are constant for
+     * the whole control-rate chunk. */
+    int er_d[6];
+    for (int k = 0; k < 6; ++k)
+        er_d[k] = pred_samples + (int)(kErMs[k] * er_size * (double)fs / 1000.0 + 0.5);
+    int ap_d[HV_AP_STAGES];
+    for (int k = 0; k < HV_AP_STAGES; ++k) {
+        int apd = (int)((173 + 137 * k) * 2 * ap_scale * (double)fs / 48000.0);
+        if (apd < 8) apd = 8;
+        if (apd > HV_AP_MAX - 2) apd = HV_AP_MAX - 2;
+        ap_d[k] = apd;
+    }
+
     for (int n = 0; n < frames; ++n) {
         double xL = buf[2 * n], xR = buf[2 * n + 1];
         if (!isfinite(xL)) xL = 0.0;
@@ -622,8 +636,7 @@ static void hv_process_chunk(HvState *s, float *buf, int frames)
             if (freeze > 0.5) { er[c] = 0.0; continue; }
             double e = 0.0;
             for (int k = 0; k < 6; ++k) {
-                int d = pred_samples + (int)(kErMs[k] * er_size * (double)fs / 1000.0 + 0.5);
-                e += kErGain[k] * s->in_ring[c][(pos - d) & in_mask];
+                e += kErGain[k] * s->in_ring[c][(pos - er_d[k]) & in_mask];
             }
             s->er_lp[c] = (float)(s->er_lp[c] + s->er_lp_a * (e - s->er_lp[c]));
             er[c] = (double)s->er_lp[c] * er_scale;
@@ -639,11 +652,7 @@ static void hv_process_chunk(HvState *s, float *buf, int frames)
             double v = bank_in[c];
             if (freeze > 0.5) { diffused[c] = 0.0; continue; }
             for (int k = 0; k < HV_AP_STAGES; ++k) {
-                int apd = (int)((173 + 137 * k) * 2 * ap_scale
-                                * (double)fs / 48000.0);
-                if (apd < 8) apd = 8;
-                if (apd > HV_AP_MAX - 2) apd = HV_AP_MAX - 2;
-                int idx = (s->ap_pos[c][k] - apd) & ap_mask;
+                int idx = (s->ap_pos[c][k] - ap_d[k]) & ap_mask;
                 double bo = s->apbuf[c][k][idx];
                 double out = -ap_g * v + bo;
                 s->apbuf[c][k][s->ap_pos[c][k] & ap_mask] = (float)(v + ap_g * out);
@@ -661,16 +670,22 @@ static void hv_process_chunk(HvState *s, float *buf, int frames)
                 s->cur_g[c][i] += (s->tgt_g[c][i] - s->cur_g[c][i]) * sc;
             }
 
-        /* FDN: read, filter, mix, write */
+        /* FDN: read, filter, mix, write. The LFO modulation is evaluated once
+         * per line per sample and shared by both channels (the phases are
+         * shared), instead of being recomputed for L and R. */
+        double lfo_mod[HV_LINES];
+        for (int i = 0; i < HV_LINES; ++i)
+            lfo_mod[i] = s->mod_depth * sin(s->lfo_phase[i]);
+
         double h[2][HV_LINES];
         for (int c = 0; c < 2; ++c) {
             for (int i = 0; i < HV_LINES; ++i) {
                 double cd = s->cur_delay[c][i];
-                double mod = s->mod_depth * sin(s->lfo_phase[i]);
+                double m = lfo_mod[i];
                 double y;
-                if (fabs(mod) > 0.05) {
+                if (fabs(m) > 0.05) {
                     /* modulating lines need fractional reads */
-                    double pos = (double)s->line_pos[c][i] - cd - mod;
+                    double pos = (double)s->line_pos[c][i] - cd - m;
                     y = read_interp(s->line[c][i], pos, mask);
                 } else {
                     /* static lines read at an integer delay: fractional linear

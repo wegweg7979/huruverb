@@ -19,10 +19,10 @@ extern "C" {
 
 #define HV_MAX_BANDS   6
 #define HV_LINES       8      /* delay lines per channel */
-#define HV_MAX_LINE    8192   /* max delay-line length in samples */
+#define HV_MAX_LINE    24576  /* 128 ms @192k: line delay + modulation fit */
 #define HV_AP_STAGES   4
-#define HV_AP_MAX      2048
-#define HV_IN_RING     32768  /* predelay + early reflection taps, per channel */
+#define HV_AP_MAX      16384  /* 85 ms @192k */
+#define HV_IN_RING     131072 /* 682 ms @192k: 500 ms predelay + ER taps */
 
 typedef enum {
     HV_MODERN = 0,
