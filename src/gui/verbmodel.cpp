@@ -29,6 +29,13 @@ VerbModel::VerbModel(const QString &ctlPath, QObject *parent)
     if (!ctlPath.isEmpty()) m_ctlPath = ctlPath;
     else if (!envCtl.isEmpty()) m_ctlPath = QString::fromLocal8Bit(envCtl);
     else m_ctlPath = QStringLiteral("huruverb-ctl");
+    // Rack tools (tests may override both, mirroring SPEECHFIT_RACK_*).
+    {
+        const QString rackBinDir = qEnvironmentVariable("HURUVERB_RACK_BIN");
+        m_rackBinPath = rackBinDir.isEmpty() ? QStringLiteral("hururack") : rackBinDir;
+        const QString rackCtlDir = qEnvironmentVariable("HURUVERB_RACK_CTL");
+        m_rackCtlPath = rackCtlDir.isEmpty() ? QStringLiteral("hururack-ctl") : rackCtlDir;
+    }
 
     const QByteArray stateEnv = qgetenv("XDG_STATE_HOME");
     m_stateDir = (stateEnv.isEmpty() ? QDir::homePath() + "/.local/state"
@@ -61,6 +68,7 @@ VerbModel::~VerbModel()
 {
     if (m_devProc) { m_devProc->disconnect(this); m_devProc->kill(); m_devProc->waitForFinished(200); }
     if (m_ctlProc) { m_ctlProc->kill(); m_ctlProc->waitForFinished(200); }
+    if (m_probeProc) { m_probeProc->disconnect(this); m_probeProc->kill(); m_probeProc->waitForFinished(200); }
     if (m_shared) hv_shared_close(m_shared);
 }
 
@@ -469,9 +477,53 @@ void VerbModel::demoSeed()
 
 void VerbModel::refreshChain()
 {
+    if (m_chainBusy || m_probeProc) return;
+    // Rack membership first, so the pickers can lock while this reverb is a
+    // hururack slot. rc 0 with a slot number = racked; anything else (label
+    // absent, hururack not installed) = standalone. The status read below
+    // then follows the matching ctl, exactly as the toggles do.
+    auto *probe = new QProcess(this);
+    m_probeProc = probe;
+    connect(probe, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, probe](int rc, QProcess::ExitStatus status) {
+                bool racked = false;
+                int slot = -1;
+                if (status == QProcess::NormalExit && rc == 0) {
+                    bool ok = false;
+                    const int v = QString::fromLocal8Bit(probe->readAllStandardOutput()).trimmed().toInt(&ok);
+                    if (ok && v >= 0) { racked = true; slot = v; }
+                }
+                if (m_probeProc == probe) m_probeProc = nullptr;
+                probe->deleteLater();
+                if (racked != m_racked || slot != m_rackSlot) {
+                    m_racked = racked;
+                    m_rackSlot = slot;
+                    emit chainChanged();
+                }
+                refreshChainStatus();
+            });
+    connect(probe, &QProcess::errorOccurred, this, [this, probe](QProcess::ProcessError err) {
+        if (m_probeProc == probe) m_probeProc = nullptr;
+        probe->deleteLater();
+        const bool was = m_racked;
+        m_racked = false;
+        m_rackSlot = -1;
+        if (was) emit chainChanged();
+        refreshChainStatus();
+    });
+    probe->start(m_rackBinPath, {QStringLiteral("--slot-of"), QStringLiteral("huruverb_reverb")});
+}
+
+QString VerbModel::activeCtlPath() const
+{
+    return m_racked ? m_rackCtlPath : m_ctlPath;
+}
+
+void VerbModel::refreshChainStatus()
+{
     if (m_chainBusy) return;
     auto *proc = new QProcess(this);
-    proc->start(m_ctlPath, {QStringLiteral("status")});
+    proc->start(activeCtlPath(), {QStringLiteral("status")});
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc](int, QProcess::ExitStatus) {
                 const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput());
@@ -511,7 +563,7 @@ void VerbModel::refreshChain()
 void VerbModel::runCtlAction(const QString &action, const QStringList &args, const QString &busyText)
 {
     if (m_chainBusy) return;
-    const QString prog = m_ctlPath;
+    const QString prog = activeCtlPath();
     m_chainBusy = true;
     emit chainChanged();
     setStatus(busyText);
@@ -689,7 +741,9 @@ void VerbModel::toggleChain()
     setStatus(m_chainOn ? QStringLiteral("disabling the huruverb chain — PipeWire restarts, audio drops ~2 s…")
                         : QStringLiteral("enabling the huruverb chain — PipeWire restarts, audio drops ~2 s…"));
     m_ctlProc = new QProcess(this);
-    m_ctlProc->start(m_ctlPath, {m_chainOn ? QStringLiteral("off") : QStringLiteral("on")});
+    // While racked this button drives the rack chain (hururack-ctl), as
+    // the sibling windows do; standalone it drives our own chain.
+    m_ctlProc->start(activeCtlPath(), {m_chainOn ? QStringLiteral("off") : QStringLiteral("on")});
     connect(m_ctlProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus st) {
                 QProcess *proc = m_ctlProc;
@@ -710,7 +764,7 @@ void VerbModel::toggleChain()
         m_ctlProc = nullptr;
         m_chainBusy = false;
         if (proc) proc->deleteLater();
-        setStatus(QStringLiteral("could not run %1").arg(m_ctlPath));
+        setStatus(QStringLiteral("could not run %1").arg(activeCtlPath()));
         emit chainChanged();
     });
 }

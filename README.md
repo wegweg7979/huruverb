@@ -60,12 +60,18 @@ just Input L/R, Output L/R, Bypass.
 - main knobs: Space (room name), Decay Rate %, Predelay, Character, Thickness,
   Distance, Brightness, Width %, Ducking, Gate hold, Mix %, In, Out; auto gate
   toggle
-- footer: **chain: on/off** button (runs `huruverb-ctl on|off` asynchronously,
+- footer: **chain: on/off** button (runs `huruverb-ctl on|off` asynchronously
+  — or `hururack-ctl on|off` while this reverb is a hururack slot,
   PipeWire restarts and audio drops ~2 s; polls status every 3 s), a
   **bypass: on/off** button while the chain is on (`huruverb-ctl bypass|use`,
   no restart), **in:/out:** device pickers (from `huruverb-ctl
   sources|sinks`; applying one restarts the chain), chain live
-  dot, levels, status line
+  dot, levels, status line. While this reverb is a hururack slot
+  (`hururack --slot-of huruverb_reverb` finds it), the rack owns routing:
+  the pickers and refresh are disabled and dimmed with a
+  `slot N — in/out follow the chain (routing is set in hururack)` hint, and
+  `huruverb-ctl input|output|retarget` refuse without touching state, config
+  or the session (use `hururack-ctl input|output`); bare reads still work
 - `last.verb` in `$XDG_STATE_HOME/huruverb/` restores the last session; presets
   are `key = value` `.verb` files
 - `huruverb-gui --demo --shot FILE` renders the window offscreen with seeded
@@ -132,7 +138,11 @@ hurusat/flexeq. A hururack slot is a separate config from the
   (`output already X (no restart)`), and while the chain is idle a selection
   is only recorded (`output recorded: X (enable the chain with:
   huruverb-ctl on)`) instead of installing the config and enabling the chain
-  behind your back.
+  behind your back. While `huruverb_reverb` is a hururack slot the rack owns
+  this routing — `huruverb-ctl input|output|retarget` selections refuse
+  (exit 1, nothing written, no restart) and point at
+  `hururack-ctl input|output`; bare `input`/`output` reads and `status` are
+  unaffected.
 
 ## Install and use
 

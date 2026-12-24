@@ -35,6 +35,7 @@ private slots:
     void undoRedo();
     void loadPresetFromDisk();
     void chainToggleWithFakeCtl();
+    void rackedLocksRouting();
     void demoSeedHasSpectrum();
 
 private:
@@ -43,7 +44,13 @@ private:
     QString m_oldRuntime, m_oldConfig, m_oldState, m_oldCtl;
 };
 
-void GuiTests::initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+void GuiTests::initTestCase()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    // Keep every test out of the real rack unless a test opts in.
+    qputenv("HURUVERB_RACK_BIN", "/nonexistent/hururack");
+    qputenv("HURUVERB_RACK_CTL", "/nonexistent/hururack-ctl");
+}
 
 void GuiTests::init()
 {
@@ -283,6 +290,47 @@ void GuiTests::demoSeedHasSpectrum()
     QCOMPARE(eq.presetName(), QStringLiteral("hall"));
     QVERIFY(eq.decayBands().size() >= 2);
     QVERIFY(eq.pluginRunning());
+}
+
+// While huruverb_reverb is a hururack slot the rack owns routing: the
+// model must report racked (slot 0 from the stub `hururack`), so Main.qml
+// disables the pickers and the ctl refuses input/output/retarget
+// (ctl-check covers the refusal). A stub exiting 1 (--slot-of rc 1, or the
+// binary absent) must leave the model exactly as today.
+void GuiTests::rackedLocksRouting()
+{
+    const QString dir = m_tmp->path() + "/rackbin";
+    QVERIFY(QDir().mkpath(dir));
+    const QString rackBin = writeScript(dir, "hururack",
+        "#!/bin/sh\nif [ \"$1\" = --slot-of ]; then echo 0; exit 0; fi\nexit 1\n");
+    const QString rackCtl = writeScript(dir, "hururack-ctl",
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  status) printf 'conf:     /tmp/90-hururack-sink.conf\\ntarget:   dryrun.sink\\ninput:    system\\nbypassed: no\\n' ;;\n"
+        "esac\n");
+    QVERIFY(!rackBin.isEmpty() && !rackCtl.isEmpty());
+    qputenv("HURUVERB_RACK_BIN", rackBin.toUtf8());
+    qputenv("HURUVERB_RACK_CTL", rackCtl.toUtf8());
+
+    VerbModel eq;
+    QTRY_VERIFY_WITH_TIMEOUT(eq.racked(), 3000);
+    QCOMPARE(eq.rackSlot(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(eq.chainOn(), 3000);
+
+    // The stub now says "not a slot": the next poll must clear the lock.
+    QVERIFY(!writeScript(dir, "hururack", "#!/bin/sh\nexit 1\n").isEmpty());
+    const QString ctl = writeScript(dir, "huruverb-ctl",
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  status) printf 'conf:     (none)\\ntarget:   dryrun.sink\\ninput:    system\\nbypassed: no\\n' ;;\n"
+        "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\n' ;;\n"
+        "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
+        "esac\n");
+    QVERIFY(!ctl.isEmpty());
+    qputenv("HURUVERB_CTL", ctl.toUtf8());
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.racked(), 5000);
+    QCOMPARE(eq.rackSlot(), -1);
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.chainOn(), 3000);
 }
 
 QTEST_MAIN(GuiTests)

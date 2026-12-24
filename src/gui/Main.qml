@@ -374,6 +374,8 @@ Window {
                         ComboBox {
                             id: inputPicker
                             objectName: "inputPicker"
+                            enabled: !eq.racked
+                            opacity: eq.racked ? 0.45 : 1.0
                             Layout.preferredWidth: 250
                             model: eq.inputLabels
                             // The widget writes currentIndex itself on
@@ -400,6 +402,8 @@ Window {
                         ComboBox {
                             id: outputPicker
                             objectName: "outputPicker"
+                            enabled: !eq.racked
+                            opacity: eq.racked ? 0.45 : 1.0
                             Layout.preferredWidth: 250
                             model: eq.outputLabels
                             Binding {
@@ -418,6 +422,8 @@ Window {
                         }
                         Rectangle {
                             objectName: "devicesRefresh"
+                            enabled: !eq.racked
+                            opacity: eq.racked ? 0.45 : 1.0
                             width: 74; height: 24; radius: 3
                             color: theme.lighterBackground
                             Text { anchors.centerIn: parent; text: "refresh"; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.foreground }
@@ -451,6 +457,13 @@ Window {
                                font.family: theme.fontFamily; font.pixelSize: 10
                                color: eq.chainOn ? theme.darkBackground : theme.foreground }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: eq.toggleChain() }
+                    }
+                    Text {
+                        visible: eq.racked
+                        objectName: "rackHint"
+                        text: "slot " + (eq.rackSlot + 1) + " — in/out follow the chain (routing is set in hururack)"
+                        font.family: theme.fontFamily; font.pixelSize: 10
+                        color: theme.yellow
                     }
                     Rectangle {
                         id: bypassButton

@@ -7,6 +7,10 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTextStream>
 
 #include "verbmodel.h"
 #include "theme.h"
@@ -30,11 +34,27 @@ private slots:
     void wheelChangesQ();
     void bandButtonsAndChainButton();
     void devicePickersFollowModel();
+    void rackedLocksPickers();
 };
 
 void QmlWiringTests::initTestCase()
 {
     QStandardPaths::setTestModeEnabled(true);
+    // Keep the window tests off the user's live rack unless a test opts in.
+    qputenv("HURUVERB_RACK_BIN", "/nonexistent/hururack");
+    qputenv("HURUVERB_RACK_CTL", "/nonexistent/hururack-ctl");
+}
+
+static QString writeScript(const QString &dir, const QString &name, const QString &body)
+{
+    const QString path = dir + '/' + name;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
+    QTextStream(&f) << body;
+    f.close();
+    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
+                                  QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+    return path;
 }
 
 static bool loadWindow(VerbModel &eq, Theme &theme, QQmlApplicationEngine &engine, QQuickWindow *&window)
@@ -199,6 +219,69 @@ void QmlWiringTests::devicePickersFollowModel()
     QCOMPARE(inPicker->property("currentIndex").toInt(), 2);
     eq.refreshDevices();  // demo mode: re-seeds the lists and emits devicesChanged
     QCOMPARE(inPicker->property("currentIndex").toInt(), eq.inputIndex());
+}
+
+// While huruverb_reverb is a hururack slot (stub `hururack` answering slot
+// 0), the real pickers from Main.qml must be disabled and dimmed, the rack
+// hint visible, and the refresh button disabled. A stub exiting 1 leaves
+// them enabled, exactly as today.
+void QmlWiringTests::rackedLocksPickers()
+{
+    QTemporaryDir tmp;
+    qputenv("XDG_CONFIG_HOME", (tmp.path() + "/config").toUtf8());
+    qputenv("XDG_RUNTIME_DIR", tmp.path().toUtf8());
+    qputenv("XDG_STATE_HOME", (tmp.path() + "/state").toUtf8());
+    qunsetenv("HURUVERB_SHARED");
+
+    const QString bin = tmp.path() + "/bin";
+    QVERIFY(QDir().mkpath(bin));
+    const QString rackBin = writeScript(bin, "hururack",
+        "#!/bin/sh\nif [ \"$1\" = --slot-of ]; then echo 0; exit 0; fi\nexit 1\n");
+    const QString rackCtl = writeScript(bin, "hururack-ctl",
+        "#!/bin/sh\ncase \"$1\" in\n"
+        "  status) printf 'conf: /tmp/90-hururack-sink.conf\\ntarget: dryrun.sink\\ninput: system\\nbypassed: no\\n' ;;\n"
+        "  sources|sinks) exit 0 ;;\n"
+        "esac\n");
+    const QString ctl = writeScript(bin, "huruverb-ctl",
+        "#!/bin/sh\ncase \"$1\" in\n"
+        "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\n' ;;\n"
+        "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
+        "  status) printf 'conf: (none)\\ntarget: dryrun.sink\\ninput: system\\nbypassed: no\\n' ;;\n"
+        "esac\n");
+    QVERIFY(!rackBin.isEmpty() && !rackCtl.isEmpty() && !ctl.isEmpty());
+    qputenv("HURUVERB_RACK_BIN", rackBin.toUtf8());
+    qputenv("HURUVERB_RACK_CTL", rackCtl.toUtf8());
+    qputenv("HURUVERB_CTL", ctl.toUtf8());
+
+    VerbModel eq;
+    Theme theme(QStringLiteral("/nonexistent"));
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+    QVERIFY2(loadWindow(eq, theme, engine, window), "Main.qml failed to load");
+
+    QQuickItem *inPicker = findByName(window->contentItem(), QStringLiteral("inputPicker"));
+    QQuickItem *outPicker = findByName(window->contentItem(), QStringLiteral("outputPicker"));
+    QQuickItem *refresh = findByName(window->contentItem(), QStringLiteral("devicesRefresh"));
+    QQuickItem *hint = findByName(window->contentItem(), QStringLiteral("rackHint"));
+    QVERIFY2(inPicker && outPicker && refresh && hint, "picker row not found");
+
+    QTRY_VERIFY_WITH_TIMEOUT(eq.racked(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!inPicker->property("enabled").toBool(), 3000);
+    QVERIFY(!outPicker->property("enabled").toBool());
+    QVERIFY(!refresh->property("enabled").toBool());
+    QVERIFY(qAbs(inPicker->property("opacity").toDouble() - 0.45) < 0.01);
+    QVERIFY(hint->property("visible").toBool());
+    QVERIFY2(hint->property("text").toString().contains(QStringLiteral("slot 1")),
+             qPrintable(hint->property("text").toString()));
+    QVERIFY2(hint->property("text").toString().contains(QStringLiteral("hururack")),
+             qPrintable(hint->property("text").toString()));
+
+    QVERIFY(!writeScript(bin, "hururack", "#!/bin/sh\nexit 1\n").isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.racked(), 6000);
+    QTRY_VERIFY_WITH_TIMEOUT(inPicker->property("enabled").toBool(), 3000);
+    QVERIFY(outPicker->property("enabled").toBool());
+    QVERIFY(refresh->property("enabled").toBool());
+    QVERIFY(!hint->property("visible").toBool());
 }
 
 QTEST_MAIN(QmlWiringTests)

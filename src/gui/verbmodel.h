@@ -48,6 +48,8 @@ class VerbModel : public QObject
     Q_PROPERTY(bool chainOn READ chainOn NOTIFY chainChanged)
     Q_PROPERTY(bool chainBusy READ chainBusy NOTIFY chainChanged)
     Q_PROPERTY(bool chainBypassed READ chainBypassed NOTIFY chainChanged)
+    Q_PROPERTY(bool racked READ racked NOTIFY chainChanged)
+    Q_PROPERTY(int rackSlot READ rackSlot NOTIFY chainChanged)
     Q_PROPERTY(QStringList inputLabels READ inputLabels NOTIFY devicesChanged)
     Q_PROPERTY(QStringList outputLabels READ outputLabels NOTIFY devicesChanged)
     Q_PROPERTY(QString input READ input NOTIFY devicesChanged)
@@ -100,6 +102,8 @@ public:
     bool chainOn() const { return m_chainOn; }
     bool chainBusy() const { return m_chainBusy; }
     bool chainBypassed() const { return m_chainBypassed; }
+    bool racked() const { return m_racked; }
+    int rackSlot() const { return m_rackSlot; }
     QStringList inputLabels() const { return m_inputLabels; }
     QStringList outputLabels() const { return m_outputLabels; }
     QString input() const
@@ -172,6 +176,8 @@ signals:
 private slots:
     void pollMeters();
     void refreshChain();
+    void refreshChainStatus();
+    QString activeCtlPath() const;
     void runCtlAction(const QString &action, const QStringList &args, const QString &busyText);
     void startDeviceFetch(bool sources);
     void parseDevices(bool sources, const QString &out);
@@ -201,6 +207,13 @@ private:
     bool m_chainOn = false, m_chainBusy = false;
     QProcess *m_ctlProc = nullptr;
     bool m_chainBypassed = false;
+    // hururack slot membership (`hururack --slot-of huruverb_reverb`),
+    // refreshed from the chain poll: while racked the rack owns routing.
+    bool m_racked = false;
+    int m_rackSlot = -1;
+    QProcess *m_probeProc = nullptr;
+    QString m_rackBinPath;
+    QString m_rackCtlPath;
     QStringList m_inputRaws{QStringLiteral("system")};
     QStringList m_inputLabels{QStringLiteral("System audio (huruverb.sink)")};
     QStringList m_outputRaws;
