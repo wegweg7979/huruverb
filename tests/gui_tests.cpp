@@ -219,9 +219,18 @@ void GuiTests::chainToggleWithFakeCtl()
                        "  status)\n"
                        "    echo 'plugin:   /tmp/huruverb.so'\n"
                        "    echo \"conf:     $(if [ -f '%2' ]; then echo '%2'; else echo '(none)'; fi)\"\n"
+                       "    echo 'target:   dryrun.sink'\n"
+                       "    inp=system; [ -f \"$(dirname '%2')/input.marker\" ] && inp=$(cat \"$(dirname '%2')/input.marker\"); echo \"input:    $inp\"\n"
+                       "    byp=no; [ -f \"$(dirname '%2')/bypassed.marker\" ] && byp=yes; echo \"bypassed: $byp\"\n"
                        "    ;;\n"
-                       "  on)  echo 'chain enabled' > '%2'; echo 'huruverb chain enabled (target: dryrun.sink)' ;;\n"
-                       "  off) rm -f '%2'; echo 'removed huruverb config' ;;\n"
+                       "  on)  rm -f \"$(dirname '%2')/bypassed.marker\"; echo 'chain enabled' > '%2'; echo 'huruverb chain enabled (target: dryrun.sink)' ;;\n"
+                       "  off) rm -f '%2' \"$(dirname '%2')/bypassed.marker\"; echo 'removed huruverb config' ;;\n"
+                       "  bypass) touch \"$(dirname '%2')/bypassed.marker\"; echo 'bypassed: all streams go straight to hardware' ;;\n"
+                       "  use) rm -f \"$(dirname '%2')/bypassed.marker\"; echo 'default sink -> huruverb' ;;\n"
+                       "  sources) printf 'alsa_input.pci.hw-mic\\tBuilt-in Microphone\\n' ;;\n"
+                       "  sinks) printf 'dryrun.sink\\tDry-run Sink\\n' ;;\n"
+                       "  input) printf '%s' \"$2\" > \"$(dirname '%2')/input.marker\"; echo \"input -> $2 (chain restarting)\" ;;\n"
+                       "  output) echo \"output -> $2 (chain restarting)\" ;;\n"
                        "esac\n").arg(log, conf));
     QVERIFY(!ctl.isEmpty());
 
@@ -233,6 +242,15 @@ void GuiTests::chainToggleWithFakeCtl()
     QVERIFY2(QFile::exists(conf), "fake ctl on did not write the config");
     QVERIFY2(eq.status().contains("enabled"), qPrintable(eq.status()));
     QTRY_VERIFY_WITH_TIMEOUT(eq.chainOn(), 5000);
+    // true chain bypass toggle + device pickers (fake ctl handles both)
+    eq.toggleChainBypass();
+    QTRY_VERIFY_WITH_TIMEOUT(eq.chainBypassed() && !eq.chainBusy(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(eq.inputLabels().size() >= 2 && eq.outputLabels().size() >= 1, 5000);
+    eq.setInputIndex(1);
+    QCOMPARE(eq.input(), QStringLiteral("Built-in Microphone"));
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
+    eq.setInputIndex(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
     eq.toggleChain();
     QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
     QVERIFY(!QFile::exists(conf));

@@ -61,7 +61,10 @@ just Input L/R, Output L/R, Bypass.
   Distance, Brightness, Width %, Ducking, Gate hold, Mix %, In, Out; auto gate
   toggle
 - footer: **chain: on/off** button (runs `huruverb-ctl on|off` asynchronously,
-  PipeWire restarts and audio drops ~2 s; polls status every 3 s), chain live
+  PipeWire restarts and audio drops ~2 s; polls status every 3 s), a
+  **bypass: on/off** button while the chain is on (`huruverb-ctl bypass|use`,
+  no restart), **in:/out:** device pickers (from `huruverb-ctl
+  sources|sinks`; applying one restarts the chain), chain live
   dot, levels, status line
 - `last.verb` in `$XDG_STATE_HOME/huruverb/` restores the last session; presets
   are `key = value` `.verb` files
@@ -82,6 +85,11 @@ make install                 # huruverb, huruverb.so, huruverb-ctl, presets -> ~
 bin/gui-build                # builds the window in the Qt build image
 bin/gui-test                 # model + QML wiring tests + offscreen render
 huruverb-ctl on              # writes 90-huruverb-sink.conf, restarts PipeWire
+huruverb-ctl bypass          # true bypass, no restart (use = back in)
+huruverb-ctl latency 256     # pin the graph quantum live (latency auto releases)
+huruverb-ctl sources|sinks   # selectable inputs / outputs
+huruverb-ctl input NAME      # tap that source through the reverb (input system = default)
+huruverb-ctl output NAME     # play the reverb to that sink
 huruverb-ctl status
 huruverb-ctl off             # removes config, restores the default sink
 ./build/huruverb-gui         # the window (edits apply live)

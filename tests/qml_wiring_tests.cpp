@@ -68,6 +68,10 @@ void QmlWiringTests::dragMovesDecayBand()
     QQuickItem *canvas = findByName(window->contentItem(), QStringLiteral("verbCanvas"));
     QVERIFY2(canvas, "verbCanvas not found");
     QVERIFY(findByName(window->contentItem(), QStringLiteral("chainButton")));
+    QVERIFY(findByName(window->contentItem(), QStringLiteral("bypassButton")));
+    QVERIFY(findByName(window->contentItem(), QStringLiteral("inputPicker")));
+    QVERIFY(findByName(window->contentItem(), QStringLiteral("outputPicker")));
+    QVERIFY(findByName(window->contentItem(), QStringLiteral("devicesRefresh")));
     QVERIFY(findByName(window->contentItem(), QStringLiteral("decayAdd")));
     QVERIFY(findByName(window->contentItem(), QStringLiteral("bandRemove")));
 

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import QtQuick.Window
 
 Window {
@@ -358,12 +359,61 @@ Window {
             // gate toggle row + footer
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
+                Layout.preferredHeight: 60
                 color: theme.darkerBackground
-                RowLayout {
+                ColumnLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 12; anchors.rightMargin: 12
-                    spacing: 14
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        spacing: 8
+                        Text { text: "in"; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.muted }
+                        ComboBox {
+                            id: inputPicker
+                            objectName: "inputPicker"
+                            Layout.preferredWidth: 250
+                            model: eq.inputLabels
+                            currentIndex: Math.max(0, eq.inputLabels.indexOf(eq.input))
+                            onActivated: eq.setInputIndex(currentIndex)
+                            font.family: theme.fontFamily; font.pixelSize: 12
+                            background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
+                            contentItem: Text { leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: inputPicker.displayText; font.family: theme.fontFamily; font.pixelSize: 12; color: theme.brightForeground; elide: Text.ElideRight }
+                            popup: Popup { y: inputPicker.height; width: inputPicker.width; padding: 1
+                                background: Rectangle { color: theme.darkBackground; border.color: theme.muted }
+                                contentItem: ListView { implicitHeight: Math.min(360, contentHeight); clip: true; model: inputPicker.delegateModel; currentIndex: inputPicker.highlightedIndex; ScrollIndicator.vertical: ScrollIndicator {} } }
+                        }
+                        Text { text: "out"; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.muted }
+                        ComboBox {
+                            id: outputPicker
+                            objectName: "outputPicker"
+                            Layout.preferredWidth: 250
+                            model: eq.outputLabels
+                            currentIndex: Math.max(0, eq.outputLabels.indexOf(eq.output))
+                            onActivated: eq.setOutputIndex(currentIndex)
+                            font.family: theme.fontFamily; font.pixelSize: 12
+                            background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
+                            contentItem: Text { leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: outputPicker.displayText; font.family: theme.fontFamily; font.pixelSize: 12; color: theme.brightForeground; elide: Text.ElideRight }
+                            popup: Popup { y: outputPicker.height; width: outputPicker.width; padding: 1
+                                background: Rectangle { color: theme.darkBackground; border.color: theme.muted }
+                                contentItem: ListView { implicitHeight: Math.min(360, contentHeight); clip: true; model: outputPicker.delegateModel; currentIndex: outputPicker.highlightedIndex; ScrollIndicator.vertical: ScrollIndicator {} } }
+                        }
+                        Rectangle {
+                            objectName: "devicesRefresh"
+                            width: 74; height: 24; radius: 3
+                            color: theme.lighterBackground
+                            Text { anchors.centerIn: parent; text: "refresh"; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.foreground }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: eq.refreshDevices() }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 28
+                        Layout.leftMargin: 12; Layout.rightMargin: 12
+                        spacing: 14
                     Rectangle {
                         id: gateButton
                         objectName: "gateButton"
@@ -386,6 +436,21 @@ Window {
                                color: eq.chainOn ? theme.darkBackground : theme.foreground }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: eq.toggleChain() }
                     }
+                    Rectangle {
+                        id: bypassButton
+                        objectName: "bypassButton"
+                        visible: eq.chainOn
+                        width: 104; height: 22; radius: 3
+                        color: eq.chainBypassed ? theme.yellow : theme.lighterBackground
+                        opacity: eq.chainBusy ? 0.6 : 1
+                        Text { anchors.centerIn: parent
+                               text: "bypass: " + (eq.chainBypassed ? "on" : "off")
+                               font.family: theme.fontFamily; font.pixelSize: 11
+                               color: eq.chainBypassed ? theme.darkBackground : theme.foreground }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: eq.toggleChainBypass() }
+                    }
+
                     Text {
                         text: eq.pluginRunning ? "● chain live" : "○ chain idle"
                         font.family: theme.fontFamily; font.pixelSize: 10
@@ -403,6 +468,7 @@ Window {
                         elide: Text.ElideRight
                         font.family: theme.fontFamily; font.pixelSize: 10; color: theme.muted
                         Layout.maximumWidth: 520
+                    }
                     }
                 }
             }
