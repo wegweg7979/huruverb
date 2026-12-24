@@ -246,11 +246,23 @@ void GuiTests::chainToggleWithFakeCtl()
     eq.toggleChainBypass();
     QTRY_VERIFY_WITH_TIMEOUT(eq.chainBypassed() && !eq.chainBusy(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(eq.inputLabels().size() >= 2 && eq.outputLabels().size() >= 1, 5000);
+    QCOMPARE(eq.inputLabels().value(0), QStringLiteral("System audio (huruverb.sink)"));
+    QCOMPARE(eq.input(), QStringLiteral("System audio (huruverb.sink)"));
+    QCOMPARE(eq.inputIndex(), 0);
+    QCOMPARE(eq.inputRaw(), QStringLiteral("system"));
     eq.setInputIndex(1);
     QCOMPARE(eq.input(), QStringLiteral("Built-in Microphone"));
+    QCOMPARE(eq.inputIndex(), 1); // the ComboBox binds on this, not on the label
+    QCOMPARE(eq.inputRaw(), QStringLiteral("alsa_input.pci.hw-mic"));
+    QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
+    QVERIFY2(eq.status().contains(QStringLiteral("input -> alsa_input.pci.hw-mic")),
+             qPrintable(eq.status()));
+    eq.setOutputIndex(0); // already selected: no command, no restart
     QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
     eq.setInputIndex(0);
     QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
+    QCOMPARE(eq.input(), QStringLiteral("System audio (huruverb.sink)"));
+    QCOMPARE(eq.inputIndex(), 0);
     eq.toggleChain();
     QTRY_VERIFY_WITH_TIMEOUT(!eq.chainBusy(), 5000);
     QVERIFY(!QFile::exists(conf));

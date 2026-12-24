@@ -56,6 +56,30 @@ sleep 2
 
 fail=0
 
+# A sink monitor (".monitor") is a pipewire-pulse name: the emitted capture
+# must instead ask for the sink's own monitor ports (WirePlumber links them
+# only when the stream asks for the sink) with the suffix stripped. Checked on
+# the emitted config itself, before any graph is involved.
+"$root/huruverb" --emit-conf --input alsa_output.test-speakers.monitor > "$run/chain-monitor.conf"
+if grep -q 'stream.capture.sink = true' "$run/chain-monitor.conf" \
+   && grep -q 'target.object  *= "alsa_output.test-speakers"' "$run/chain-monitor.conf" \
+   && ! grep -q 'target.object.*\.monitor' "$run/chain-monitor.conf"; then
+    echo "PASS  a .monitor input is emitted as the native sink tap (stream.capture.sink, suffix stripped)"
+else
+    echo "FAIL  the monitor input is not the native sink tap:" >&2
+    sed -n '/capture.props/,/^            }/p' "$run/chain-monitor.conf" | sed 's/^/        /' >&2
+    fail=1
+fi
+
+"$root/huruverb" --emit-conf --input alsa_input.testmic > "$run/chain-mic.conf"
+if grep -q 'target.object  *= "alsa_input.testmic"' "$run/chain-mic.conf" \
+   && ! grep -q 'stream.capture.sink' "$run/chain-mic.conf"; then
+    echo "PASS  a microphone input stays a plain capture target"
+else
+    echo "FAIL  the microphone input was rewritten as a sink tap" >&2
+    fail=1
+fi
+
 if grep -q "can not be set" "$run/pw.log"; then
     echo "FAIL  the host rejected control(s) from the config:"
     grep "can not be set" "$run/pw.log" | sed 's/.*\] //; s/^/        /'

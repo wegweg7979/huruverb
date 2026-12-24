@@ -3,6 +3,7 @@
 #include <QtTest>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -28,6 +29,7 @@ private slots:
     void dragMovesDecayBand();
     void wheelChangesQ();
     void bandButtonsAndChainButton();
+    void devicePickersFollowModel();
 };
 
 void QmlWiringTests::initTestCase()
@@ -157,6 +159,46 @@ void QmlWiringTests::bandButtonsAndChainButton()
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(int(rc.x()), int(rc.y())));
     QTest::qWait(120);
     QCOMPARE(eq.decayBands().size(), 0);
+}
+
+// The pickers must follow the model through the index, not through the label
+// text: activate once (QML sets currentIndex as a JS assignment, which kills a
+// plain `currentIndex:` binding) and then prove a later devicesChanged still
+// re-syncs the widget.
+void QmlWiringTests::devicePickersFollowModel()
+{
+    QTemporaryDir tmp;
+    qputenv("XDG_CONFIG_HOME", (tmp.path() + "/config").toUtf8());
+    qputenv("XDG_RUNTIME_DIR", tmp.path().toUtf8());
+    qputenv("XDG_STATE_HOME", (tmp.path() + "/state").toUtf8());
+    qunsetenv("HURUVERB_SHARED");
+    qputenv("HURUVERB_CTL", "/nonexistent/huruverb-ctl");
+
+    VerbModel eq;
+    eq.demoSeed();  // seeds the pickers; no host session is queried
+    Theme theme(QStringLiteral("/nonexistent"));
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+    QVERIFY2(loadWindow(eq, theme, engine, window), "Main.qml failed to load");
+
+    QQuickItem *inPicker = findByName(window->contentItem(), QStringLiteral("inputPicker"));
+    QQuickItem *outPicker = findByName(window->contentItem(), QStringLiteral("outputPicker"));
+    QVERIFY2(inPicker && outPicker, "device pickers not found");
+    QCOMPARE(inPicker->property("count").toInt(), eq.inputLabels().size());
+    QCOMPARE(outPicker->property("count").toInt(), eq.outputLabels().size());
+    QCOMPARE(inPicker->property("currentIndex").toInt(), eq.inputIndex());
+    QCOMPARE(outPicker->property("currentIndex").toInt(), eq.outputIndex());
+    QVERIFY2(outPicker->property("count").toInt() > 0, "demo output picker is empty");
+
+    // The write goes through JS on purpose: that is what a ComboBox does on
+    // activation, and a JS assignment is what kills a `currentIndex:` binding.
+    // (A C++ setProperty would not reproduce it — the test would pass either
+    // way, which is exactly the trap.)
+    QQmlExpression assign(engine.rootContext(), inPicker, QStringLiteral("currentIndex = 2"));
+    assign.evaluate();
+    QCOMPARE(inPicker->property("currentIndex").toInt(), 2);
+    eq.refreshDevices();  // demo mode: re-seeds the lists and emits devicesChanged
+    QCOMPARE(inPicker->property("currentIndex").toInt(), eq.inputIndex());
 }
 
 QTEST_MAIN(QmlWiringTests)

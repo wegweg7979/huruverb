@@ -376,7 +376,18 @@ Window {
                             objectName: "inputPicker"
                             Layout.preferredWidth: 250
                             model: eq.inputLabels
-                            currentIndex: Math.max(0, eq.inputLabels.indexOf(eq.input))
+                            // The widget writes currentIndex itself on
+                            // activation, which kills a plain `currentIndex:`
+                            // binding — then a failed switch (or a change made
+                            // from the CLI) could never be reflected back. A
+                            // Binding object survives that write, so the picker
+                            // keeps tracking the model.
+                            Binding {
+                                target: inputPicker
+                                property: "currentIndex"
+                                value: eq.inputIndex
+                                restoreMode: Binding.RestoreNone
+                            }
                             onActivated: eq.setInputIndex(currentIndex)
                             font.family: theme.fontFamily; font.pixelSize: 12
                             background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
@@ -391,7 +402,12 @@ Window {
                             objectName: "outputPicker"
                             Layout.preferredWidth: 250
                             model: eq.outputLabels
-                            currentIndex: Math.max(0, eq.outputLabels.indexOf(eq.output))
+                            Binding {
+                                target: outputPicker
+                                property: "currentIndex"
+                                value: eq.outputIndex
+                                restoreMode: Binding.RestoreNone
+                            }
                             onActivated: eq.setOutputIndex(currentIndex)
                             font.family: theme.fontFamily; font.pixelSize: 12
                             background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }

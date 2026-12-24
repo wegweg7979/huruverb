@@ -457,10 +457,12 @@ void VerbModel::demoSeed()
     m_levelIn = -14.2;
     m_levelOut = -16.8;
     m_running = true;
+    m_demo = true;
     emit changed();
     emit bandsChanged();
     emit presetChanged();
     emit metersChanged();
+    seedDemoDevices();
 }
 
 // ---- chain control (huruverb-ctl asynchronously, like the other windows) ----
@@ -563,7 +565,10 @@ void VerbModel::toggleChainBypass()
 // Applying one restarts PipeWire — the busy text says so.
 void VerbModel::setInputIndex(int index)
 {
-    if (m_chainBusy || m_ctlProc) return;
+    // Only an in-flight ctl command blocks the choice: gating on m_ctlProc
+    // too meant any selection that landed while the 3 s status poll owned it
+    // was dropped (the ComboBox had already moved, so it silently reverted).
+    if (m_chainBusy) return;
     if (index < 0 || index >= m_inputRaws.size()) return;
     const QString raw = m_inputRaws.value(index);
     if (raw == m_inputRaw) return;
@@ -575,7 +580,7 @@ void VerbModel::setInputIndex(int index)
 
 void VerbModel::setOutputIndex(int index)
 {
-    if (m_chainBusy || m_ctlProc) return;
+    if (m_chainBusy) return;
     if (index < 0 || index >= m_outputRaws.size()) return;
     const QString raw = m_outputRaws.value(index);
     if (raw == m_outputRaw) return;
@@ -588,12 +593,15 @@ void VerbModel::setOutputIndex(int index)
 void VerbModel::refreshDevices()
 {
     if (m_devProc) return;
+    if (m_demo) {  // a demo render must not depend on this machine's session
+        seedDemoDevices();
+        return;
+    }
     startDeviceFetch(true);
 }
 
 void VerbModel::startDeviceFetch(bool sources)
 {
-    m_devStage = sources ? 1 : 2;
     const QString prog = m_ctlPath;
     QProcess *p = new QProcess(this);
     m_devProc = p;
@@ -601,7 +609,6 @@ void VerbModel::startDeviceFetch(bool sources)
         if (m_devProc == p) m_devProc = nullptr;
         p->deleteLater();
         if (sources) startDeviceFetch(false);
-        else m_devStage = 0;
     });
     connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, [this, p, sources](int rc, QProcess::ExitStatus) {
@@ -611,7 +618,6 @@ void VerbModel::startDeviceFetch(bool sources)
             parseDevices(sources, QString::fromLocal8Bit(p->readAllStandardOutput()));
         p->deleteLater();
         if (sources) startDeviceFetch(false);
-        else m_devStage = 0;
     });
     p->start(prog, QStringList{sources ? QStringLiteral("sources") : QStringLiteral("sinks")});
 }
@@ -635,13 +641,43 @@ void VerbModel::parseDevices(bool sources, const QString &out)
         raws << name;
         labels << (desc.isEmpty() ? name : desc);
     }
+    // Keep a selection that is no longer listed (unplugged mic, renamed sink)
+    // in the list, marked, instead of silently falling back to entry 0 —
+    // otherwise the picker claims "System audio" while the chain still taps
+    // the missing device.
     if (sources) {
-        m_inputRaws = raws;
+        if (!raws.contains(m_inputRaw)) {
+            raws << m_inputRaw;
+            labels << m_inputRaw + QStringLiteral(" (not present)");
+        }
         m_inputLabels = labels;
+        m_inputRaws = raws;
     } else {
+        if (!m_outputRaw.isEmpty() && !raws.contains(m_outputRaw)) {
+            raws << m_outputRaw;
+            labels << m_outputRaw + QStringLiteral(" (not present)");
+        }
         m_outputRaws = raws;
         m_outputLabels = labels;
     }
+    emit devicesChanged();
+}
+
+// Placeholder in/out entries for --demo: the pickers are part of the window,
+// so an offscreen render should show them filled without asking the host's
+// PipeWire session for anything.
+void VerbModel::seedDemoDevices()
+{
+    m_inputRaws = { QStringLiteral("system"),
+                    QStringLiteral("alsa_input.pci-0000_00_1f.3.analog-stereo"),
+                    QStringLiteral("alsa_output.pci-0000_00_1f.3.analog-stereo.monitor") };
+    m_inputLabels = { QStringLiteral("System audio (huruverb.sink)"),
+                      QStringLiteral("Built-in Microphone"),
+                      QStringLiteral("Monitor of Built-in Speakers") };
+    m_outputRaws = { QStringLiteral("alsa_output.pci-0000_00_1f.3.analog-stereo") };
+    m_outputLabels = { QStringLiteral("Built-in Speakers") };
+    m_inputRaw = QStringLiteral("system");
+    m_outputRaw = m_outputRaws.value(0);
     emit devicesChanged();
 }
 

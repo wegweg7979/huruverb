@@ -78,6 +78,62 @@ button launches `huruverb-gui`. The window edits the shared mmap (live), like
 hurusat/flexeq. A hururack slot is a separate config from the
 `huruverb-ctl` sink chain; use one or the other.
 
+## Chain routing, bypass and latency
+
+- **True bypass, no restart** (`huruverb-ctl bypass`, or the window's
+  `bypass:` button): makes the recorded hardware sink the default sink and
+  moves every playing stream onto it *now*. No samples enter the chain — this
+  is not the plugin's own Bypass control, which still runs the graph. The
+  chain config stays installed but idle; `huruverb-ctl use` routes back the
+  same instant way, and `off` remains the full uninstall, with its restart.
+  With an input selected (source mode) there is no default-sink routing to
+  move, so bypass mutes `huruverb.playback` instead.
+- **Persistent low latency (requested)**: the emitted chain asks for
+  `node.latency = "<frames>/48000"` (default `256/48000`, ~5.3 ms versus
+  PipeWire's 1024-frame/21 ms default quantum), from `HURUVERB_LATENCY` at
+  emit time. It is a *request*, not a guarantee: measured in a private-host
+  A/B the daemon logged `new quantum:1024->256` while the graph ran, and no
+  quantum change at all with `HURUVERB_LATENCY=0` — but the *driver* owns the
+  quantum, and this has not been measured on the live graph, so read it back
+  when it matters: `pw-top`'s QUANT column, or `keep quantum:<n>` in the
+  daemon's own log (`PIPEWIRE_DEBUG=4`), while audio flows. Tune with
+  `HURUVERB_LATENCY=512 huruverb-ctl on` (re-emit) or disable the request
+  with `HURUVERB_LATENCY=0`. Smaller is not free: every block must finish
+  inside one quantum, so a heavy reverb can xrun at 256 where 512/1024
+  would be clean.
+- **Source-mode bypass needs the node id.** The id comes from
+  `wpctl status -n` (then `wpctl inspect -n`, then `pw-dump` when it exists) —
+  `wpctl inspect` takes an id only in WirePlumber 0.5.x, and `pw-dump`
+  belongs to `pipewire-utils`, which a minimal bootc image does not carry.
+  On a host where none of the three works, source-mode `use`/`bypass` fail
+  with "huruverb.playback node not found" instead of silently doing nothing.
+- **Live quantum pin** (`huruverb-ctl latency 256` / `latency auto`): sets
+  `clock.force-quantum` in PipeWire's settings metadata
+  (`pw-metadata -n settings`), session-wide and immediate, cleared by
+  `latency auto` or a PipeWire restart. It needs `pw-metadata`
+  (`pipewire-utils`) — on an image without it the command says which package
+  is missing, and `HURUVERB_LATENCY` at emit time is the persistent way to
+  set the quantum instead.
+- **Input `system`** (default): the chain is the `huruverb.sink` virtual sink.
+  **Input `<source>`** (`huruverb-ctl sources`): the capture stream taps that
+  source — a mic feeds the chain, a sink monitor taps that sink — and the
+  result plays to the output sink, leaving the default sink alone. The two
+  are emitted differently, because a `.monitor` name exists only inside
+  pipewire-pulse: a mic is a plain `target.object`, while a monitor is
+  emitted as the native sink tap WirePlumber links without the Pulse layer —
+  `stream.capture.sink = true` with the sink itself as `target.object` (the
+  suffix is stripped). **Output `<sink>`**: the playback pin recorded in the
+  emitted config, in both input modes.
+- Selections are validated against the live device list (a dry run validates
+  too: listing is read-only), stored in `~/.local/state/huruverb/input|target`,
+  and take effect by rewriting the config and restarting PipeWire (~2 s, the
+  pins live in the daemon config). Two things keep that restart from firing
+  needlessly: re-selecting the device already selected is a no-op
+  (`output already X (no restart)`), and while the chain is idle a selection
+  is only recorded (`output recorded: X (enable the chain with:
+  huruverb-ctl on)`) instead of installing the config and enabling the chain
+  behind your back.
+
 ## Install and use
 
 ```bash
@@ -111,6 +167,18 @@ bash bin/chain-check         # emitted config in a private PipeWire host
 bash bin/ctl-check           # huruverb-ctl dry run
 bash bin/gui-test            # model/QML tests + real window render
 ```
+
+`bin/ctl-check` exercises the device pickers end to end in its dry-run
+sandbox: a sink monitor is emitted as the native tap (`stream.capture.sink`,
+suffix stripped), re-selecting the current input/output reports a no-op and
+does not restart, a name `pactl` does not list is refused, a selection made
+while the chain is off is only recorded, source-mode bypass resolves
+`huruverb.playback` through `wpctl status -n` (stub `wpctl` that rejects
+`inspect -n`, so an image with no `pw-dump` still works), and `latency` names
+the missing `pw-metadata` instead of blaming PipeWire. `bin/chain-check` also
+greps the monitor-tap emission shape, and `tests/qml_wiring_tests.cpp` proves
+the picker's `currentIndex` keeps following `inputIndex` after an activation
+write.
 
 ## Layout
 

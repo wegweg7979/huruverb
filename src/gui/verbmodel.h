@@ -52,6 +52,9 @@ class VerbModel : public QObject
     Q_PROPERTY(QStringList outputLabels READ outputLabels NOTIFY devicesChanged)
     Q_PROPERTY(QString input READ input NOTIFY devicesChanged)
     Q_PROPERTY(QString output READ output NOTIFY devicesChanged)
+    Q_PROPERTY(QString inputRaw READ inputRaw NOTIFY devicesChanged)
+    Q_PROPERTY(int inputIndex READ inputIndex NOTIFY devicesChanged)
+    Q_PROPERTY(int outputIndex READ outputIndex NOTIFY devicesChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
@@ -107,8 +110,23 @@ public:
     QString output() const
     {
         const int i = m_outputRaws.indexOf(m_outputRaw);
-        if (i >= 0) return m_outputLabels.value(i);
+        if (i >= 0) return m_outputLabels.at(i);
         return m_outputRaw.isEmpty() ? QStringLiteral("(unset)") : m_outputRaw;
+    }
+    QString inputRaw() const { return m_inputRaw; }
+    // Indexes for the in/out ComboBoxes. Binding currentIndex on a *label* is
+    // both ambiguous (two devices can share a description) and dead after the
+    // first activation (ComboBox assigns the property, which kills the
+    // binding), so the picker binds on the index derived from the raw name.
+    int inputIndex() const
+    {
+        const int i = m_inputRaws.indexOf(m_inputRaw);
+        return i >= 0 ? i : 0;
+    }
+    int outputIndex() const
+    {
+        const int i = m_outputRaws.indexOf(m_outputRaw);
+        return i >= 0 ? i : 0;
     }
     bool canUndo() const { return !m_undo.isEmpty(); }
     bool canRedo() const { return !m_redo.isEmpty(); }
@@ -166,6 +184,7 @@ private:
     void saveLast() const;
     void setStatus(const QString &s);
     void onChainProcDone(QProcess *proc);
+    void seedDemoDevices();
 
     HvPreset m_p;
     HvShared *m_shared = nullptr;
@@ -189,6 +208,6 @@ private:
     QString m_inputRaw = QStringLiteral("system");
     QString m_outputRaw;
     QProcess *m_devProc = nullptr;
-    int m_devStage = 0;
+    bool m_demo = false;
     QTimer m_meterPoll, m_chainPoll;
 };
